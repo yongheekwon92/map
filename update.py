@@ -1,0 +1,1110 @@
+# 지분·인물 지도 자동 갱신 (깃허브 액션에서 실행). 인증키와 비밀번호는 깃허브 Secrets에서만 읽습니다.
+import os, json
+시험실행 = False
+SAVE = "data"
+os.makedirs(SAVE + "/받은자료", exist_ok=True)
+KEY = os.environ.get("DART_KEY", "").strip()
+PASSWORD = os.environ.get("PAGE_PASSWORD", "").strip()
+if not KEY: raise SystemExit("Secrets에 DART_KEY가 없습니다.")
+if len(PASSWORD) < 12: raise SystemExit("Secrets의 PAGE_PASSWORD는 12자 이상이어야 합니다.")
+
+try: MY = json.loads(os.environ.get("MY_LIST", ""))
+except ValueError: raise SystemExit("Secrets의 MY_LIST를 읽지 못했습니다. 파일 내용을 처음부터 끝까지 복사했는지 확인하세요.") from None
+COMPANIES = [tuple(x) for x in MY["companies"]]
+HELPERS = [tuple(x) for x in MY["helpers"]]
+TEST = []
+say, print = print, lambda *a, **k: None      # 실행 기록은 공개되므로 회사·인물 이름을 찍지 않음
+
+
+#@title 2. 공시 수집 (끊기면 다시 '모두 실행'을 누르세요. 이어서 받습니다)
+import os, requests, zipfile, io, re, time, datetime, json, gzip, glob, html
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from zoneinfo import ZoneInfo
+import pandas as pd
+
+API = "https://opendart.fss.or.kr/api/"
+session = requests.Session()
+class Stop(RuntimeError): pass          # 더 진행하면 안 되는 오류 (인증키, 하루 한도)
+today = datetime.datetime.now(ZoneInfo("Asia/Seoul")).date()
+
+def fetch(path, **params):
+    why = ""
+    for attempt in range(5):
+        try:
+            r = session.get(API + path, params={"crtfc_key": KEY, **params}, timeout=(15, 90))
+            if r.status_code == 200:
+                return r
+            why = f"응답 {r.status_code}"
+        except requests.RequestException as err:
+            why = type(err).__name__                        # 오류 문구에 키가 섞여 나올 수 있어 출력하지 않음
+        time.sleep(3 * (attempt + 1))
+    raise RuntimeError(f"DART 접속 실패({why}). 런타임 → 런타임 연결 해제 및 삭제 후 다시 모두 실행을 누르세요.")
+
+def check(status, message=""):
+    if status in ("010", "011", "012", "901"):
+        raise Stop(f"인증키를 확인하세요. DART 답변: {message}({status})")
+    if status == "020":
+        raise Stop("오늘 DART 사용 한도를 다 썼습니다. 지금까지 받은 자료는 저장됐으니 내일 다시 '모두 실행'을 누르세요.")
+    if status == "800":
+        raise Stop("DART가 점검 중입니다. 잠시 뒤 다시 '모두 실행'을 누르세요.")
+
+def call(path, **params):
+    try:
+        d = fetch(path, **params).json()
+    except ValueError:
+        raise RuntimeError("DART 응답을 읽지 못함") from None
+    check(d.get("status"), d.get("message"))
+    if d.get("status") == "013":        # 해당 자료 없음
+        return {"list": []}
+    if d.get("status") != "000":
+        raise RuntimeError(f"DART 오류 {d.get('status')}: {d.get('message')}")
+    return d
+
+def save(path, data):                   # 쓰다가 끊겨도 파일이 깨지지 않게
+    with gzip.open(path + ".tmp", "wt", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+def load(path):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError, EOFError):
+        return None
+
+# ---- 회사 고유번호 ----
+print("DART 접속 중...")
+corp_file = SAVE + "/받은자료/회사목록.zip"
+try:
+    raw = fetch("corpCode.xml").content
+    if raw.startswith(b"PK"): open(corp_file, "wb").write(raw)
+except RuntimeError:                    # 회사 목록은 거의 안 바뀌므로 저장해 둔 것으로 대신함
+    if not os.path.exists(corp_file): raise
+    raw = open(corp_file, "rb").read()
+if not raw.startswith(b"PK"):
+    t = raw.decode("utf-8", "replace")
+    m = re.search(r"<status>(.*?)</status>", t); n = re.search(r"<message>(.*?)</message>", t)
+    check(m and m.group(1), n and n.group(1))
+    raise RuntimeError("회사 목록을 받지 못했습니다. 잠시 뒤 다시 실행하세요.")
+z = zipfile.ZipFile(io.BytesIO(raw))
+listed = []
+for e in ET.fromstring(z.read(z.namelist()[0])).iter("list"):
+    g = lambda k: (e.findtext(k) or "").strip()
+    if g("stock_code"):
+        listed.append((g("corp_name"), g("stock_code"), g("corp_code")))
+by_code = {c: (n, cc) for n, c, cc in listed}
+targets = {}                            # 고유번호 -> (화면 이름, 종목코드)
+for name, code in [c for c in COMPANIES if c[1] in TEST or not 시험실행] + HELPERS:
+    if code in by_code:
+        targets[by_code[code][1]] = (name, code)
+        if re.sub(r"\W", "", name) != re.sub(r"\W", "", by_code[code][0]):
+            print(f"  사명이 바뀐 것으로 보입니다: {name} → {by_code[code][0]}({code}). 화면에는 {name}(으)로 나옵니다.")
+    else:
+        print(f"  DART 목록에서 찾지 못함: {name}({code})")
+helper = {cc for cc, v in targets.items() if v[1] in {c for _, c in HELPERS}}
+print(f"대상 {len(targets) - len(helper)}개사 + 공시 출처 확인용 {len(helper)}개사")
+
+# ---- 정기보고서: 임원, 최대주주, 출자 (최근 3개 사업보고서 + 올해 반기·3분기) ----
+last = today.year - 1 if today.month >= 4 else today.year - 2
+PERIODS = [(y, "11011", f"{y} 사업보고서") for y in range(last - 2, last + 1)]
+PERIODS += [(last + 1, "11012", f"{last+1} 반기보고서"), (last + 1, "11014", f"{last+1} 3분기보고서")]
+YEARS = 1 if 시험실행 else 10
+since = (today - datetime.timedelta(days=round(365.25 * YEARS))).strftime("%Y%m%d")
+since2 = (today - datetime.timedelta(days=730)).strftime("%Y%m%d")
+
+def filings(cc, ty, bgn):               # 공시 목록 (정정공시 포함)
+    out, page = [], 1
+    while True:
+        d = call("list.json", corp_code=cc, pblntf_ty=ty, bgn_de=bgn, end_de=today.strftime("%Y%m%d"), last_reprt_at="N", page_no=page, page_count=100)
+        out += d["list"]
+        if page >= int(d.get("total_page") or 1): return out
+        page += 1
+
+def periodic(cc, code):
+    path = f"{SAVE}/받은자료/정기_{code}.json.gz"
+    old = load(path)
+    if old and time.time() - old["at"] < 3 * 3600 and old["years"] >= YEARS and "ele" in old:
+        return old
+    d = {"at": time.time(), "years": YEARS, "exec": [], "hold": [], "inv": [], "chg": [], "big": []}
+    for y, rc, label in PERIODS:
+        p = dict(corp_code=cc, bsns_year=str(y), reprt_code=rc)
+        for k, api in (("exec", "exctvSttus"), ("hold", "hyslrSttus"), ("inv", "otrCprInvstmntSttus"), ("chg", "hyslrChgSttus")):
+            d[k] += [{**r, "보고서": label} for r in call(api + ".json", **p)["list"]]
+        time.sleep(0.1)
+    d["big"] = call("majorstock.json", corp_code=cc)["list"]
+    d["ele"] = call("elestock.json", corp_code=cc)["list"]     # 임원·주요주주 소유상황보고
+    d["list"] = [r for r in filings(cc, "D", max(since, since2) if cc in helper else since) if "대량보유" in r["report_nm"] and r.get("corp_code") == cc]
+    d["list"] += [r for r in filings(cc, "I", since2) if re.sub(r"\[.*?\]|\s", "", r["report_nm"]) == "최대주주변경"]
+    save(path, d)
+    return d
+
+info, failed = {}, []
+for i, (cc, (name, code)) in enumerate(targets.items(), 1):
+    print(f"\r[1/2] 정기보고서와 공시 목록 {i}/{len(targets)} {name}" + " " * 20, end="")
+    try:
+        info[cc] = periodic(cc, code)
+    except Stop as err:
+        print(); raise RuntimeError(str(err)) from None
+    except RuntimeError:
+        old = load(f"{SAVE}/받은자료/정기_{code}.json.gz")
+        if old: info[cc] = old
+        failed.append(name)
+if failed:
+    print("\n  이번에 새로 받지 못한 회사(다시 실행하면 재시도):", ", ".join(failed))
+
+# ---- 보고서 본문 ----
+def scrub(x):                           # 실무 담당자(업무상 연락처) 칸은 저장하기 전에 지움
+    x = re.sub(r'(<T[EUDH]\b[^>]*A(?:CODE|UNIT)="RSP_MAN[^>]*>).*?(</T[EUDH]\s*>)', r"\1\2", x, flags=re.S)
+    def table(m):
+        t, on, out = m.group(0), 0, []
+        for part in re.split(r"(<TR\b.*?</TR\s*>)", t, flags=re.S | re.I):
+            p = re.sub(r"<[^>]+>|\s", "", part)
+            if re.search(r"업무상연락처|담당자", p) and len(p) < 400: on = 1
+            if on and part.upper().startswith("<TR") and re.search(r"업무상연락처|담당자|소속회사|부서|직위|전화|팩스|이메일", p): continue
+            out.append(part)
+        return "".join(out)
+    return re.sub(r"<TABLE(?=[\s>]).*?</TABLE\s*>", table, x, flags=re.S | re.I)
+
+def document(no):
+    c = fetch("document.xml", rcept_no=no).content
+    if not c.startswith(b"PK"):
+        m = re.search(r"<status>(.*?)</status>", c.decode("utf-8", "replace"))
+        check(m and m.group(1)); return "" if m and m.group(1) in ("013", "014") else None     # "": DART에 본문 파일이 없음
+    z = zipfile.ZipFile(io.BytesIO(c)); names = z.namelist()
+    main = next((n for n in names if n.rsplit("/", 1)[-1].split(".")[0] == no), None) or max(names, key=lambda n: z.getinfo(n).file_size)
+    b = z.read(main)
+    for enc in ("utf-8", "cp949"):
+        try: return scrub(b.decode(enc))
+        except UnicodeDecodeError: pass
+    return scrub(b.decode("cp949", "replace"))
+
+need = {}
+for cc, d in info.items():
+    for r in d["list"]:
+        if r["rcept_dt"] >= (since if "대량보유" in r["report_nm"] else since2) and "철" not in (r.get("rm") or ""):   # 철회된 보고서 제외
+            need[r["rcept_no"]] = {**r, "cc": cc}
+docs, SAVED = {}, SAVE + "/받은자료"         # 접수번호 -> 본문
+def retry(f, ok, n=5):                  # 드라이브가 파일 목록이나 내용을 늦게 내줄 때가 있어 잠시 쉬었다 다시 읽음
+    for k in range(n):
+        try: v = f()
+        except OSError: v = None
+        if ok(v): return v
+        time.sleep(2 * (k + 1))
+    return v
+stored = retry(lambda: os.listdir(SAVED), lambda v: v and any(x.startswith("본문_") for x in v), 5 if os.path.exists(f"{SAVED}/회사목록.zip") else 1) or []
+index = load(f"{SAVED}/파일목록.json.gz") or []      # 목록이 안 읽혀도 이름으로 바로 열 수 있게 따로 적어 둠
+index = sorted({x for x in stored if x.startswith("본문_") and x.endswith(".json.gz")} | set(index))
+unread = []
+for k, name in enumerate(index, 1):
+    part = retry(lambda: load(f"{SAVED}/{name}"), lambda v: v is not None, 3)
+    if part is None: unread.append(name)
+    else: docs.update({k_: v for k_, v in part.items() if k_ in need})
+    if k % 10 == 0: print(f"\r  저장된 파일 여는 중 {k}/{len(index)}", end="")
+print(f"\n저장된 본문 파일 {len(index)}개" + (f", 이 가운데 {len(unread)}개는 읽지 못함" if unread else ""))
+if len(unread) > 5:
+    raise RuntimeError("드라이브에 저장된 파일을 읽지 못했습니다. 처음부터 다시 받지 않도록 멈췄습니다. 런타임 → 런타임 연결 해제 및 삭제 후 다시 모두 실행을 누르세요.")
+todo = [n for n in sorted(need, reverse=True) if n not in docs]
+print(f"\n[2/2] 보고서 본문 {len(need)}건 중 {len(docs)}건은 이미 받음, 남은 것 {len(todo)}건")
+
+def one(no):
+    try:
+        x = document(no); time.sleep(0.2); return no, x, None
+    except Stop as err: return no, None, str(err)
+    except Exception: return no, None, None
+t0, stop, got = time.time(), None, 0
+with ThreadPoolExecutor(4) as pool:
+    for i in range(0, len(todo), 40):   # 40건마다 저장
+        part = {}
+        for no, x, err in pool.map(one, todo[i:i+40]):
+            if x is not None: part[no] = x
+            stop = stop or err
+        if part:
+            name = f"본문_{time.time_ns()}.json.gz"
+            save(f"{SAVED}/{name}", part); docs.update(part); index.append(name)
+            save(f"{SAVED}/파일목록.json.gz", index)
+        done = min(i + 40, len(todo)); left = (time.time() - t0) / done * (len(todo) - done) / 60
+        print(f"\r  {done}/{len(todo)}건 저장됨, 남은 시간 약 {left:.0f}분" + " " * 10, end="")
+        if stop: break
+if stop: print(); raise RuntimeError(stop)
+save(f"{SAVED}/파일목록.json.gz", index)
+miss = [n for n in need if n not in docs]
+nofile = [n for n, x in docs.items() if not x]
+docs = {n: x for n, x in docs.items() if x}
+print(f"\n수집 완료: 본문 {len(docs)}건" + (f", DART에 본문 파일이 없는 보고서 {len(nofile)}건 (목록과 원문 링크만 남김)" if nofile else "") + (f", 못 받은 것 {len(miss)}건 (다시 실행하면 재시도합니다)" if miss else ""))
+
+#@title 3. 보고서 본문에서 인물 뽑기
+norm = lambda s: re.sub(r"주식회사|유한회사|\(주\)|\(유\)|㈜|[^0-9A-Za-z가-힣]", "", s or "").upper()
+clean = lambda s: re.sub(r"\s+", " ", str(s or "")).strip()
+nm = lambda s: re.sub(r"(?<=[가-힣]) (?=[가-힣])", "", tidy(s))
+def tidy(s):                            # 이름에 붙은 (주1), (*2), 주3), (홍콩) 같은 꼬리표와 바깥 괄호 제거
+    s = clean(str(s or "").replace("&cr;", " "))
+    s = re.sub(r"\(\s*(?:\*\s*)?(?:주\s*)?[\d*,\s]+\)|\(\s*\*?\s*주\s*[\d,\s]+\)|\*?주\s*\d+(?:\s*,\s*\d+)*\)|\((?:홍콩|중국|미국|일본|대만|싱가포르)\)", " ", s)
+    s = clean(s).strip(" ,_")
+    m = re.fullmatch(r"\(([가-힣]{2,4})[)_]?", s)
+    return m.group(1) if m else s
+def num(s):
+    m = re.search(r"-?\d[\d,]*\.?\d*|-?\.\d+", str(s or ""))
+    try: return float(m.group(0).replace(",", "")) if m else None
+    except ValueError: return None
+def day(s):                             # 2026.10.23 / 2026년 10월 23일 / 20261023 -> 2026-10-23
+    m = re.search(r"((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})", str(s or "")) or re.search(r"((?:19|20)\d{2})(\d{2})(\d{2})", str(s or ""))
+    try: return datetime.date(*map(int, m.groups())).isoformat() if m else ""
+    except ValueError: return ""
+def birth6(s):                          # 생년월일은 연·월까지만 씀
+    m = re.fullmatch(r"(\d{2})(0[1-9]|1[0-2])([0-3]\d)(?:-?[\d*]*)?", re.sub(r"\s", "", s or ""))
+    if m and not re.fullmatch(r"\d{3}-?\d{2}-?\d{5}", re.sub(r"\s", "", s)):
+        return f"{'19' if int(m.group(1)) > today.year % 100 else '20'}{m.group(1)}.{m.group(2)}"
+    m = re.match(r"((?:19|20)\d{2})\D{0,2}(\d{1,2})(?!\d{3})", clean(s))
+    return f"{m.group(1)}.{int(m.group(2)):02d}" if m and 1 <= int(m.group(2)) <= 12 else ""
+
+def corp_name(s):                       # (비상장), (*1), 주1), (구 ○○) 같은 꼬리표 제거
+    s = clean(str(s or "").replace("&cr;", " "))
+    s = re.sub(r"[(\[](?:비?상장|코스닥|코스피|\*|주\s*\d|구[ .,:)]|舊|前|전[ .,:])[^)\]]*[)\]]|주\d+\)|(?<![가-힣*])\*+\d*|(?<=[가-힣]{3})\*+\d*(?![가-힣])", "", s)
+    return clean(re.sub(r"주식회사|\(주\)|㈜", " ", s)).strip(" -")
+CORP = re.compile(r"주식회사|\(주\)|㈜|\(유\)|조합|펀드|유한|합자|재단|홀딩스|투자|파트너스|은행|증권|신탁|학교|법인|공사|공단|캐피탈|저축|보험|금융|금고|자산운용|인베스트|그룹|회사|호$|Ltd|Inc|Corp|LLC|L\.?P\b|Co\b|GmbH|Limited|Fund|Capital|Partners|Holdings|Invest", re.I)
+JUNK = re.compile(r"^(?:[-–ㅡ.*\s]*|해당\s*사항\s*없음\.?|해당\s*없음\.?|없음\.?|미상|N/?A|상동|좌동|발행\s*회사|당사|동사|본인|보고자|보고자\s*본인|특별관계자|이사회|주주총회|사원총회|조합원\s*총회|기타|(?:합\s*계|소계|계)(?:\(.*\))?|비공개|주\s*\d*\)?|다수|불특정.*|장내.*|\d[\d.,%]*)$", re.I)
+TITLE = r"(?:공동|각자|단독)?\s*(?:대표\s*(?:이사|조합원|집행임원|사원|청산인|자|업무집행조합원)?|사내이사|사외이사|이사장|이사회\s*의장|업무\s*집행\s*(?:조합원|사원|자)|조합장|무한책임사원|청산인|관리인|이사|회장|부회장|사장|부사장|행장|의장|원장|감사|GP|CEO)"
+
+def names(text):                        # 한 칸에 적힌 여러 이름을 나눔
+    t = clean(text)
+    t = re.sub(r"[(\[](?:구[ .,:)]|舊|前|전[ .,:])[^)\]]*[)\]]|주\s*\d+\)|(?<![가-힣*])\*+\d*|(?<=[가-힣]{3})\*+\d*(?![가-힣])", " ", t)
+    t = re.sub(r"\((?!주\)|유\)|재\)|사\)|합\)|학\))[^()]*?" + TITLE + r"\s*[:：]?\s*([^()]*)\)", r" , \1", t)
+    t = re.sub(r"\(\s*(?:공동|각자|단독)?\s*(?:대표이사|대표자|대표|사내이사|이사|업무집행조합원|GP)\s*\)", " ", t)
+    t = re.sub(r"\s*(?:외|등)\s*(?:특별관계자|특수관계인)?\s*\d*\s*(?:인|명|개사|사|곳|개 ?기관)(?=$|[\s,)])", " ", t)
+    parts, depth, cur = [], 0, ""
+    for c in t:
+        depth += (c == "(") - (c == ")")
+        if depth <= 0 and c in ",/·ㆍ;、，\n": parts.append(cur); cur = ""
+        else: cur += c
+    parts.append(cur); out = []
+    for p in parts:
+        for q in re.split(r"\s+(?:및|그리고)\s+|\s*\d+\)\s*", p):
+            for w in re.split(r"(?:^|(?<=[\s:：]))" + TITLE + r"(?=[\s:：]|$)|(?<=[가-힣]{3})\s+" + TITLE + "$", q):
+                w = clean(w).strip(" -:：·")
+                toks = w.split(" ")
+                if len(toks) > 1 and all(re.fullmatch(r"[가-힣]{3}", k) for k in toks) and not CORP.search(w): out += toks
+                elif w and not JUNK.match(w) and len(w) <= 60: out.append(w)
+    return list(dict.fromkeys(out))
+
+CELL = re.compile(r"<(T[EUDH])(?=[\s>])([^>]*)>(.*?)</\1\s*>", re.S | re.I)
+TOKEN = re.compile(r'<TABLE-GROUP\b[^>]*ACLASS="(\w+)"|<(TABLE|TITLE|P)(?=[\s>])[^>]*(?<!/)>(.*?)</\2\s*>', re.S | re.I)
+text = lambda s: clean(html.unescape(re.sub(r"<[^>]+>|&(?:amp;)?cr;", " ", s)))
+def grid(t):                            # 합쳐진 칸을 풀어 (칸코드, 글자, 머리글여부) 표로
+    out, span = [], {}
+    for tr in re.findall(r"<TR\b[^>]*>(.*?)</TR\s*>", t, re.S | re.I):
+        row, c = [], 0
+        def fill():
+            nonlocal c
+            while span.get(c, (0,))[0] > 0:
+                n, v = span[c]; span[c] = (n - 1, v); row.append(v); c += 1
+        for tag, attr, body in CELL.findall(tr):
+            fill()
+            code = re.search(r'A(?:CODE|UNIT)="(\w+)"', attr)
+            v = (code.group(1) if code else "", text(body), tag.upper() == "TH")
+            rs, cs = (int(m.group(1)) if (m := re.search(k + r'="(\d+)"', attr)) else 1 for k in ("ROWSPAN", "COLSPAN"))
+            for _ in range(min(cs, 30)):
+                if rs > 1: span[c] = (rs - 1, v)
+                row.append(v); c += 1
+        fill(); out.append(row)
+    return out
+
+# 칸 코드(새 양식)와 머리글(옛 양식)을 모두 봄
+CODES = dict(SEQ_NO="seq", SEQ_NO2="seq", SPC_NM="name", SPC_TP="type", IFR_RLT="rel", IFR_RLT2="rel", SPC_ID="id", SPC_ID2="id", FLT_CRP_RLT="post", JOB="job",
+    ATK_CNT="votes", STK_RT="rate", TRD_RVL="party", TRD_KND="kind", TRD_SIN="date", TRD_PRD="term", TRD_RT="rate", TRD_RMK="memo", SEC_CNT="qty", STK_CNT="qty", SEC_MOY="loan", SEC_DEB="debtor",
+    ASS_NM="name", ASS_RAT="rate", PRH_NM="name", PRH_ID="id", HA_DTL="how", JA_DTL="how")
+HEADS = [("seq", r"^연번$"), ("party", r"계약상대"), ("kind", r"^계약의종류"), ("date", r"^계약체결"), ("term", r"^계약기간"), ("loan", r"^대출금액"), ("debtor", r"^채무자"),
+    ("how", r"조성경위"), ("id", r"생년월일|사업자등록|주민등록|^등록번호"), ("post", r"발행회사와의"), ("rel", r"보고자와의|^관계$"), ("type", r"^구분"), ("job", r"^직업"),
+    ("lender", r"^차입처"), ("borrower", r"^차입자"), ("amount", r"^차입금액"), ("name", r"성명|명칭"), ("votes", r"의결권있는주식$|주권.*의결권있는주식"), ("rate", r"비율"), ("memo", r"^비고"), ("qty", r"^주식등의수")]
+def records(g):
+    h = 0
+    while h < len(g) and g[h] and (all(c[2] for c in g[h] if c[1]) or (h == 0 and not any(c[0] for c in g[0]))): h += 1
+    width = max(map(len, g[:h]), default=0); cols = []
+    for i in range(width):
+        lab = "".join(dict.fromkeys(re.sub(r"\s", "", r[i][1]) for r in g[:h] if i < len(r)))
+        cols.append(next((k for k, p in HEADS if re.search(p, lab)), ""))
+    out = []
+    for r in g[h:]:
+        d = {}
+        for i, (code, v, _) in enumerate(r):
+            k = CODES.get(code) or (cols[i] if i < len(cols) and not code else "")
+            if k and k not in d: d[k] = "" if re.fullmatch(r"[-–ㅡ\s]*", v) else v
+        out.append(d)
+    return out
+
+def pairs(g_raw):                       # '이름표 | 값' 모양의 표
+    out = []
+    for tr in re.findall(r"<TR\b[^>]*>(.*?)</TR\s*>", g_raw, re.S | re.I):
+        c = [text(b) for _, _, b in CELL.findall(tr)]
+        out += [(re.sub(r"\s", "", c[i]), c[i+1]) for i in range(len(c) - 1)]
+    return out
+
+def parse(x):
+    corr = "".join(re.findall(r"<CORRECTION\b.*?</CORRECTION\s*>", x, re.S | re.I))
+    body = re.sub(r"<CORRECTION\b.*?</CORRECTION\s*>", "", x, flags=re.S | re.I)
+    if "<TABLE" not in body.upper(): body = x
+    m = re.search(r"최초\s*제출일\s*[:：]?\s*(.{0,60})", text(corr or x[:30000]))
+    d = dict(first=day(m.group(1)) if m else "", people=[], hold=[], contracts=[], loans=[], subs=[], members=[], how=[])
+    f = {}
+    for code, v in re.findall(r'<T[EU]\b[^>]*?A(?:CODE|UNIT)="(\w+)"[^>]*>(.*?)</T[EU]\s*>', body, re.S): f.setdefault(code, text(v))
+    d.update(duty=day(f.get("RPT_RSP_DT")), base=day(f.get("RPT_REF_DT")), issuer=f.get("CRP_CD", ""), type=f.get("CRP_TP", ""), name=f.get("IFR_NM") or f.get("RPT_RSP_NM", ""), id=f.get("IFR_ID", ""),
+        post=f.get("FLT_CRP_RLT", ""), kind=f.get("RPT_DST1", ""), before=num(f.get("SUM_BMT_RT")), rate=num(f.get("SUM_TMT_RT")), why=f.get("SUM_CHN_RWN", ""), shares=num(f.get("FLT_STK_CNT")))
+    if d["rate"] is None: d["rate"] = num(f.get("THS_STK_RT"))
+    if d["before"] is None: d["before"] = num(f.get("BFR_STK_RT"))
+    part, heads, group, sub_src = "", [], "", []
+    for cls, tag, inner in TOKEN.findall(body):
+        if cls: group = cls; continue
+        if tag.upper() != "TABLE":
+            s = text(inner)
+            if tag.upper() == "TITLE":
+                if s: part = re.sub(r"\s", "", s); heads = []
+            elif s: heads.append(s)
+            continue
+        flat = re.sub(r"\s", "", text(inner)); kv = pairs(inner); keys = [k for k, _ in kv]
+        head = " ".join(heads[-3:])
+        if any(k.startswith("대표자") for k in keys) and any(k.startswith("최대주주") or k.startswith("최다출자자") for k in keys):
+            get = lambda p: next((v for k, v in kv if re.match(p, k)), "")
+            d["subs"].append(dict(rep=get("대표자"), top=get(r"(?:최대주주|최다출자자)(?!.*(?:지분율|출자비율))"), rate=num(get(r"(?:최대주주|최다출자자).*(?:지분율|출자비율)")),
+                part=part, head=head, cls=group))
+        elif "차입자" in keys and "차입처" in keys:
+            cur = None
+            for k, v in kv:
+                if k == "차입자": cur = dict(borrower=v, lender="", amount="", term=""); d["loans"].append(cur)
+                elif cur and k in ("차입처", "차입금액", "차입기간"): cur[{"차입처": "lender", "차입금액": "amount", "차입기간": "term"}[k]] = v
+        else:
+            if not d["duty"] and "보고의무발생일" in flat: d["duty"] = day(flat.split("보고의무발생일")[1][:30])
+            if not d["name"] and "보고구분" in keys and any(k.startswith("성명") for k in keys):
+                d["name"] = next((v for k, v in kv if k == "한글"), "") or next((v for k, v in kv if k.startswith("성명")), "")
+                d["id"] = next((v for k, v in kv if "생년월일" in k or "사업자" in k), "")
+            if d["rate"] is None and "요약정보" in flat:
+                for lab, k in (("이번보고서", "rate"), ("직전보고서", "before")):   # 첫 줄: 주식 수, 비율
+                    row = next((r for r in grid(inner) if any(re.sub(r"\s", "", c[1]) == lab for c in r)), [])
+                    v = [num(c[1]) for c in row if re.fullmatch(r"[\d,.]+", c[1])]
+                    if v and v[-1] <= 100: d[k] = v[-1]
+                d["why"] = d["why"] or next((v for k, v in kv if k == "보고사유"), "")
+            if "계약상대" in flat: d["contracts"] += [r for r in records(grid(inner)) if r.get("party") and not re.match(r"합\s*계", r.get("seq") or r.get("name") or "")]
+            elif "대출금액" in flat and "채무자" in flat: d.setdefault("sec", []).extend(records(grid(inner)))
+            elif "조합원" in flat and "출자비율" in flat:
+                tb = len(d["members"])
+                d["members"] += [{**r, "of": heads[-1] if heads else "", "tb": tb} for r in records(grid(inner)) if r.get("name")]
+            elif "차입처" in flat:
+                d["loans"] += [dict(borrower=r.get("borrower", ""), lender=r["lender"], amount=r.get("amount", ""), term="") for r in records(grid(inner)) if r.get("lender")]
+            elif "조성경위" in flat: d["how"] += [r for r in records(grid(inner)) if r.get("how")]
+            elif group == "SPC_NM" or ("보고자와의" in flat and "국적" in flat):
+                d["people"] += [r for r in records(grid(inner)) if r.get("name")]
+            elif group == "CST_CNT1" or ("보유주식등의내역" in flat and "의결권있는주식" in flat):
+                d["hold"] += [r for r in records(grid(inner)) if r.get("name") and not re.fullmatch(r"합\s*계", r["name"])]
+        if "단위" not in flat[:8]: heads = []
+    # 담보계약의 대출금액을 연번으로 이어 붙임
+    sec = {}
+    for s in d.pop("sec", []): sec.setdefault(s.get("seq"), []).append(s)
+    for c in d["contracts"]:
+        s = sec.get(c.get("seq"), [])
+        qty = lambda a: abs(num(a) or 0)
+        s = [a for a in s if qty(a.get("qty")) == qty(c.get("qty"))] or (s if len(s) == 1 else [])
+        if s: c.update(loan=s[0].get("loan", ""), debtor=s[0].get("debtor", ""))
+    # 대표·최대주주가 어느 법인 것인지 찾기
+    is_corp = lambda r: ("개인" not in r["type"]) if r.get("type") else not birth6(r.get("id"))
+    corps = [r["name"] for r in d["people"] if is_corp(r)]
+    def named(head):                    # 표 위 제목에 적힌 법인 이름
+        h = norm(re.sub(r"【.*?】", "", head)); hit = [c for c in [d["name"]] + corps if len(norm(corp_name(c))) > 1 and norm(corp_name(c)) in h]
+        return max(hit, key=len) if hit else ""
+    plain, upper = [], []
+    for s in d["subs"]:
+        if "집합투자업자" in s["part"]: s["of"] = ""; s["mng"] = 1
+        elif "최대주주" in re.sub(r"\(.*?\)", "", s["head"]) or s["cls"] in ("REP_LAR_SUB",): upper.append(s)
+        elif "특별관계자" in s["part"]: plain.append(s)
+        else: s["of"] = d["name"]
+    for i, s in enumerate(plain):
+        s["of"] = named(s["head"]) or (corps[i] if len(plain) == len(corps) else "")
+    for s in upper:                     # '○○의 최대주주'에 관한 표
+        base = named(s["head"]) or (d["name"] if s["cls"] == "REP_LAR_SUB" or "보고자의" in s["head"] else "")
+        s["of"] = next((names(p["top"])[0] for p in d["subs"] if base and p.get("of") == base and names(p["top"])), "")
+    for i, r in enumerate(d["members"]):
+        h = r["of"]; r["of"] = named(h) or clean(re.sub(r"\[.*?\]|^\s*\d+[.)]\s*", "", h)) if re.search("조합|펀드|투자", h) else ""
+    for tb in {r["tb"] for r in d["members"]}:     # 조합 이름이 안 적힌 표는 최대출자자와 비율이 같은 조합을 찾음
+        rs = [r for r in d["members"] if r["tb"] == tb]
+        if any(r["of"] for r in rs): continue
+        hit = {s["of"] for s in d["subs"] for r in rs if s.get("of") and names(s["top"]) and s["rate"] is not None and num(r.get("rate")) is not None
+               and norm(corp_name(names(s["top"])[0])) == norm(corp_name(r["name"])) and abs(s["rate"] - num(r["rate"])) < .05}
+        if len({norm(h) for h in hit}) == 1:
+            for r in rs: r["of"] = next(iter(hit))
+    d["corps"] = corps
+    return d
+
+parsed, odd = {}, []
+for n, (no, x) in enumerate(docs.items(), 1):
+    if "대량보유" not in need[no]["report_nm"]: continue
+    try:
+        p = parse(x)
+        if not p["name"] or p["rate"] is None: odd.append(no)
+        parsed[no] = p
+    except Exception:
+        odd.append(no)
+    if n % 50 == 0: print(f"\r읽는 중 {n}/{len(docs)}", end="")
+# 어느 법인의 대표·최대주주인지 못 정한 표: 같은 회사의 다른 보고서에서 대표와 최대주주가 똑같은 법인이 하나뿐이면 그 법인으로
+who = lambda s: (tuple(sorted(norm(n) for n in names(s["rep"]))), tuple(sorted(norm(corp_name(n)) for n in names(s["top"]))))
+known = {}
+for no, p in parsed.items():
+    for s in p["subs"]:
+        if s.get("of") and all(who(s)): known.setdefault((need[no]["cc"], who(s)), {})[norm(corp_name(s["of"]))] = s["of"]
+for no, p in parsed.items():
+    for s in p["subs"]:
+        k = known.get((need[no]["cc"], who(s)), {})
+        if not s.get("of") and not s.get("mng") and all(who(s)) and len(k) == 1: s["of"] = next(iter(k.values()))
+cnt = lambda k: sum(len(p[k]) for p in parsed.values())
+print(f"\r본문 {len(parsed)}건을 읽음: 특별관계자 {cnt('people')}줄, 계약 {cnt('contracts')}줄, 차입 {cnt('loans')}줄, 대표·최대주주 표 {cnt('subs')}개")
+if odd:
+    print(f"양식이 달라 일부만 읽은 보고서 {len(odd)}건. 원문에서 직접 확인하세요:")
+    for no in odd[:15]: print(f"  {targets[need[no]['cc']][0]} {need[no]['flr_nm']} https://dart.fss.or.kr/dsaf001/main.do?rcpNo={no}")
+
+def parse_change(x):                    # 거래소 '최대주주 변경' 공시
+    rows_ = [[text(b) for _, _, b in CELL.findall(tr)] for tr in re.findall(r"<TR\b[^>]*>(.*?)</TR\s*>", x, re.S | re.I)]
+    cells = [c for r in rows_ for c in r]
+    key = [re.sub(r"\s", "", c) for c in cells]
+    def after(p, start=0, near=None):   # start 뒤에서 처음 나오는 이름표의 값
+        end = len(key) - 1 if near is None else min(len(key) - 1, start + near)
+        return next((cells[i + 1] for i in range(start, end) if re.search(p, key[i])), "")
+    WHO = r"^최대주주등?(?:\(.*\))?$"
+    def part(lab):                      # '변경전' '변경후' 바로 옆에 최대주주 이름표가 있는 곳 (정정 전후 표가 앞에 있으면 마지막 것)
+        hit = [i for i, k in enumerate(key) if k == lab and after(WHO, i, 4)]
+        return hit[-1] if hit else None
+    A, B_ = part("변경전"), part("변경후")
+    if B_ is None: return None
+    d = dict(a=after(WHO, A, 4) if A is not None else "", b=after(WHO, B_, 4), p=num(after(r"^소유비율\(%\)$", B_, 12)), date=day(after(r"^\d+\.변경일자$", B_)), why=after(r"^\d+\.변경사유$", B_), rows=[])
+    for r in rows_:
+        if len(r) >= 6 and re.search(r"최대주주|특수관계|특별관계", r[1]) and num(r[5]) is not None:
+            d["rows"].append((r[0], r[1], num(r[5])))
+    return d if d["b"] and d["date"] and not re.search(r"관계$|^구분|^변경|^최대주주", clean(d["b"])) else None
+moves = {}
+for no, x in docs.items():
+    if "최대주주" in need[no]["report_nm"]:
+        c = parse_change(x)
+        if c: moves[no] = c
+        else: print(f"  최대주주변경 공시를 읽지 못함(확인 필요): {targets[need[no]['cc']][0]} https://dart.fss.or.kr/dsaf001/main.do?rcpNo={no}")
+print(f"최대주주변경 공시 {len(moves)}건을 읽음")
+
+#@title 4. 정리하고 화면·엑셀 만들기
+import os, copy
+order = {p[2]: i for i, p in enumerate(PERIODS)}
+def table(data):
+    df = pd.DataFrame(data).fillna("")
+    if len(df):
+        df = df[~df["이름"].astype(str).str.strip().isin(["", "-", "계", "합계", "소계"])].astype(str).drop_duplicates()
+    return df
+COLS = dict(
+    exec=dict(이름="nm", 출생연월="birth_ym", 직위="ofcps", 등기="rgist_exctv_at", 상근="fte_at", 담당="chrg_job", 주요경력="main_career", 최대주주관계="mxmm_shrholdr_relate", 재직기간="hffc_pd", 임기만료="tenure_end_on", 접수번호="rcept_no"),
+    hold=dict(이름="nm", 관계="relate", 주식종류="stock_knd", 기말주식수="trmend_posesn_stock_co", 기말지분율="trmend_posesn_stock_qota_rt", 기준일="stlm_dt", 접수번호="rcept_no"),
+    chg=dict(이름="mxmm_shrholdr_nm", 변동일="change_on", 지분율="qota_rt", 변동원인="change_cause", 접수번호="rcept_no"),
+    inv=dict(이름="inv_prm", 목적="invstmnt_purps", 기말수량="trmend_blce_qy", 기말지분율="trmend_blce_qota_rt", 기말장부가액="trmend_blce_acntbk_amount", 기준일="stlm_dt", 접수번호="rcept_no"))
+def sheet(k):
+    return table([{"회사": targets[cc][0], "종목코드": targets[cc][1], "보고서": r["보고서"], **{a: r.get(b) for a, b in COLS[k].items()}} for cc, d in info.items() for r in d[k]])
+execs, holders, changes, invs = sheet("exec"), sheet("hold"), sheet("chg"), sheet("inv")
+
+# ---- 5% 보고: 정정공시는 원래 보고 날짜로, 고쳐진 원본은 정정본으로 바꿔 씀 ----
+ymd = lambda s: f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+def basis(r):                           # 정기보고서가 기준으로 삼은 날 (접수일이 아님)
+    return day(r["기준일"]) or r["보고서"][:4] + {"사": "-12-31", "반": "-06-30", "3": "-09-30"}[r["보고서"][5]]
+api = {r["rcept_no"]: r for d in info.values() for r in d["big"]}
+reports = []
+for no, r in need.items():
+    if "대량보유" not in r["report_nm"]: continue
+    p, a = parsed.get(no), api.get(no, {})
+    name = (p and p["name"]) or a.get("repror") or r["flr_nm"]
+    rid = re.sub(r"\D", "", p["id"]) if p else ""
+    reports.append(dict(no=no, cc=r["cc"], co=targets[r["cc"]][0], filed=ymd(r["rcept_dt"]), date=ymd(r["rcept_dt"]), fix="정정" in r["report_nm"], p=p, name=nm(name), key=(r["cc"], norm(corp_name(name))), rid=rid,
+        rate=p["rate"] if p and p["rate"] is not None else num(a.get("stkrt")), before=p["before"] if p else None, why=clean((p and p["why"]) or a.get("report_resn")).lstrip("- "), root=no))
+idname = {}                             # 이름이 바뀐 보고자는 등록번호로 이어 줌
+for r in sorted(reports, key=lambda r: r["no"]):
+    if len(r["rid"]) >= 6: r["key"] = idname.setdefault((r["cc"], r["rid"]), r["key"])
+reports.sort(key=lambda r: r["no"]); by_key = {}
+for r in reports:
+    if r["fix"]:
+        first, duty = (r["p"] or {}).get("first", ""), (r["p"] or {}).get("duty", "")
+        prev = by_key.get(r["key"], [])
+        o = next((q for q in reversed(prev) if first and q["filed"] == first and not (duty and q["p"] and q["p"]["duty"] and q["p"]["duty"] != duty)), None) \
+            or next((q for q in reversed(prev) if first and q["filed"] == first), None) or next((q for q in reversed(prev) if duty and q["p"] and q["p"]["duty"] == duty), None)
+        r["root"] = o["root"] if o else r["no"]
+        r["date"] = o["date"] if o else first or duty or r["filed"]
+        r["nodate"] = not (o or first or duty)
+    by_key.setdefault(r["key"], []).append(r)
+final = {}
+for r in reports: final[r["root"]] = r  # 접수 순서라 마지막 정정본이 남음
+good = sorted(final.values(), key=lambda r: (r["date"], r["root"]))
+seen = {}
+for r in good:                          # 직전 비율이 안 적혀 있으면 앞 보고서의 비율로
+    if r["before"] is None and "신규" not in ((r["p"] or {}).get("kind") or r["why"]): r["before"] = seen.get(r["key"])
+    if r["rate"] is not None: seen[r["key"]] = r["rate"]
+bigs = table([{"회사": r["co"], "종목코드": targets[r["cc"]][1], "이름": r["name"], "보고일": r["date"], "정정제출일": r["filed"] if r["fix"] else "", "보유비율": r["rate"], "직전비율": r["before"], "보고사유": r["why"],
+    "비고": "원래 보고 날짜 확인 필요" if r.get("nodate") else "", "접수번호": r["no"]} for r in good])
+
+# ---- 개인과 법인 구분 ----
+official = {norm(corp_name(v[0])) for v in targets.values()} | {norm(corp_name(a[0])) for a in listed}     # 상장사 이름
+known_person, known_corp = set(), set()
+for r in good:
+    if not r["p"]: continue
+    for q in r["p"]["people"] + [dict(name=r["p"]["name"], type=r["p"]["type"], id=r["p"]["id"])]:
+        if q.get("type"): (known_person if "개인" in q["type"] else known_corp).add(norm(corp_name(q["name"])))
+    known_corp |= {norm(corp_name(s["of"])) for s in r["p"]["subs"] if s.get("of") and names(s["rep"])}
+investees = {norm(corp_name(r["이름"])) for r in invs.to_dict("records")}
+def is_person(raw, relate=""):
+    k = norm(corp_name(raw))
+    if CORP.search(raw) or k in official: return False
+    if k in known_person: return True
+    if k in known_corp or k in investees: return False
+    return bool(re.fullmatch(r"[가-힣]{2,4}|[가-힣](?=.*[*○])[가-힣*○]{1,3}", nm(raw)) or (re.search(r"친인척|배우자|자녀|임원", relate) and "계열회사" != relate))
+
+# ---- 인물: 이름과 출생연월이 모두 같을 때만 한 사람 ----
+people, roster = {}, {}
+def person(n, b, *where):               # 출생연월이 없으면 나온 곳마다 따로 둠
+    return people.setdefault((n, b) if b else (n, "", *where), {"name": n, "birth": b, "jobs": {}, "roles": {}})
+if len(execs):
+    recs = execs.to_dict("records")
+    for r in recs: roster.setdefault((r["회사"], r["보고서"]), []).append(nm(r["이름"]))
+    for r in sorted(recs, key=lambda r: order[r["보고서"]]):
+        n = nm(r["이름"])
+        j = person(n, birth6(r["출생연월"]), r["회사"], "임원")["jobs"].setdefault(r["회사"], {"co": r["회사"], "from": r["보고서"], "_p": set()})
+        j["_p"].update(roster[(r["회사"], r["보고서"])])
+        j.update(to=r["보고서"], pos=clean(r["직위"]), reg=clean(r["등기"]), duty=clean(r["담당"]), term=clean(r["재직기간"]).strip("-"), career=clean(r["주요경력"]).strip("-"), no=r["접수번호"])
+
+won = lambda s: (lambda v: "" if not v else f"{v/1e8:,.1f}".rstrip("0").rstrip(".") + "억원" if v >= 1e8 else f"{v/1e4:,.0f}만원" if v >= 1e4 else f"{v:,.0f}원")(num(s))
+join = lambda *a: " · ".join(dict.fromkeys(x for x in a if x and x != "-"))
+pc = lambda v: f"{num(v):g}%" if num(v) is not None else ""
+corp_recs, found, births5, lar, parts = {}, [], {}, {}, {}
+def put(r, raw, role, where, detail="", relate="", b=""):
+    if norm(corp_name(raw)) == norm(r["co"]) or JUNK.match(clean(raw)): return
+    if is_person(raw, relate) or b:
+        n = nm(corp_name(raw)); box = person(n, b, r["co"], where)["roles"]; kind = "개인"
+    else:
+        n = corp_name(raw); b = ""; box = corp_recs.setdefault(norm(n), {"name": n, "roles": {}})["roles"]; kind = "법인·조합"
+    j = box.setdefault((r["co"], role, where if "계약" in role or "대여" in role else ""), {"co": r["co"], "role": role, "from": r["date"]})
+    j.update(to=r["date"], detail=detail or j.get("detail", ""), no=r["no"])
+    found.append({"회사": r["co"], "이름": n, "구분": kind, "출생연월": b, "역할": role, "내용": detail, "보고일": r["date"], "보고자": r["name"], "접수번호": r["no"]})
+for r in good:
+    p = r["p"]
+    if not p: continue
+    me = corp_name(p["name"]) or r["name"]
+    B = {}                              # 같은 보고서 안에서 출생연월이 확인된 이름
+    for q in p["people"] + p["hold"] + [dict(name=p["name"], id=p["id"])]:
+        if birth6(q.get("id")) and not CORP.search(q["name"]): B.setdefault(nm(corp_name(q["name"])), set()).add(birth6(q["id"]))
+    bd = lambda n: next(iter(B[nm(corp_name(n))])) if len(B.get(nm(corp_name(n)), ())) == 1 else ""
+    r["bd"] = {n: next(iter(b)) for n, b in B.items() if len(b) == 1}
+    for n, b in r["bd"].items(): births5.setdefault((n, r["co"]), set()).add(b)
+    own = {norm(corp_name(h["name"])): h.get("rate") for h in p["hold"]}
+    if is_person(p["name"]) or bd(p["name"]): put(r, p["name"], "5% 보고자", "5% 보고자", join(p["post"], r["rate"] is not None and f"합산 {r['rate']:g}%" or ""), b=bd(p["name"]))
+    for q in p["people"]:
+        put(r, q["name"], f"{me}의 특별관계자", me, join(q.get("rel"), q.get("post"), pc(own.get(norm(corp_name(q["name"]))))), q.get("rel", ""), bd(q["name"]))
+    for s in p["subs"]:
+        of = corp_name(s.get("of")) or ("집합투자업자" if s.get("mng") else "법인명 확인 필요(특별관계자)")
+        if s["cls"].endswith("_LAR_SUB") and not s.get("of"): of = "법인명 확인 필요(상위 주주)"
+        for n in names(s["rep"]): put(r, n, f"{of} 대표", of, b=bd(n))
+        for n in names(s["top"]): put(r, n, f"{of} 최대주주", of, pc(s["rate"]), b=bd(n))
+        if s.get("of") and names(s["top"]): lar[norm(of)] = dict(of=of, top=names(s["top"]), p=s["rate"], date=r["date"], no=r["no"], bd=r["bd"])
+    mm = {}
+    for q in p["members"]:
+        put(r, q["name"], f"{corp_name(q['of']) or '조합명 확인 필요'} 조합원", q["of"], "출자 " + pc(q.get("rate")) if pc(q.get("rate")) else "", b=bd(q["name"]))
+        if q["of"]: mm.setdefault(norm(corp_name(q["of"])), []).append((q["name"], num(q.get("rate"))))
+    for k, v in mm.items(): parts[k] = dict(rows=v, date=r["date"], no=r["no"], bd=r["bd"])
+    for q in p["contracts"]:
+        t = q.get("kind", "") + " " + q.get("memo", "")
+        role = "담보 계약 상대방" if re.search(r"담보|질권|대출|소비대차", t) or num(q.get("loan")) else "매매 계약 상대방" if re.search(r"매매|양수|양도|매수|매도|옵션|인수|취득|처분", t) else "그 밖의 계약 상대방"
+        for n in names(q["party"]):
+            if norm(corp_name(n)) != norm(corp_name(q.get("name"))):
+                put(r, n, role, corp_name(q.get("name")) or me, join(corp_name(q.get("name")), clean(q.get("kind")), q.get("qty") and num(q["qty"]) and f"{abs(num(q['qty'])):,.0f}주" or "", won(q.get("loan")) and "대출 " + won(q.get("loan")), day(q.get("date"))), b=bd(n))
+    for q in p["loans"]:
+        for n in names(q["lender"]): put(r, n, "자금 대여자(차입처)", corp_name(q["borrower"]) or me, join(corp_name(q["borrower"]) and corp_name(q["borrower"]) + "에게", won(q["amount"]), q["term"]), b=bd(n))
+    for q in p["how"]:
+        for m in re.finditer(r"([가-힣A-Za-z0-9()㈜&]{2,25}?)(?:으로|로)부터\s*(?:[가-힣]+\s*){0,3}?(?:차입|대여|대출|빌)", q["how"]):
+            for n in names(m.group(1)): put(r, n, "자금 대여자(본문 문장)", corp_name(q.get("name")) or me, clean(q["how"])[:120], b=bd(n))
+
+# ---- 화면용 인물 목록과 '동일인 확인 필요' ----
+same = {}
+for p in people.values(): same.setdefault(p["name"], []).append(p)
+for p in people.values():
+    p["jobs"] = list(p["jobs"].values())
+    for j in p["jobs"]: j["peers"] = sorted(j.pop("_p") - {p["name"]})
+    p["roles"] = sorted(p["roles"].values(), key=lambda j: j["to"], reverse=True)
+    n = sum(1 for o in same[p["name"]] if o is not p and not (o["birth"] and p["birth"]))
+    if n: p["q"] = n
+
+H, pct = [], lambda s: f"{s}%" if s and s != "-" else ""
+for r in holders.to_dict("records"):
+    H.append(dict(name=nm(r["이름"]), co=r["회사"], kind="최대주주 등", detail=" ".join(filter(None, [clean(r["관계"]), clean(r["주식종류"]), pct(r["기말지분율"])])), when=r["보고서"], no=r["접수번호"]))
+for r in changes.to_dict("records"):
+    H.append(dict(name=nm(r["이름"]), co=r["회사"], kind="최대주주 변동", detail=" ".join(filter(None, [r["지분율"].strip("%") and pct(r["지분율"].strip("%")), clean(r["변동원인"])])), when="변동일 " + r["변동일"], no=r["접수번호"]))
+for r in reversed(good):
+    H.append(dict(name=r["name"], co=r["co"], kind="5% 보고", detail=join(r["rate"] is not None and f"{r['rate']:g}%" or "", r["why"]), when="보고일 " + r["date"] + (f" ({r['filed']} 정정)" if r["fix"] else ""), no=r["no"]))
+for c in corp_recs.values():
+    for j in sorted(c["roles"].values(), key=lambda j: j["to"], reverse=True):
+        H.append(dict(name=c["name"], co=j["co"], kind=j["role"], detail=j["detail"], when=(j["from"] if j["from"] == j["to"] else j["from"] + " ~ " + j["to"]) + " 5% 보고에 기재", no=j["no"], b=1))
+
+# ---- 지분 구조 ----
+MANUAL = MY["manual"]
+listed_by = {norm(a): c for a, c, _ in listed}
+canon = {norm(corp_name(by_code[c][0])): norm(n) for n, c in targets.values()}   # 사명이 바뀐 회사도 같은 곳으로
+canon.update(MY["alias"])
+exec_birth = {}
+for p in people.values():
+    for j in p["jobs"]:
+        if p["birth"]: exec_birth.setdefault((p["name"], j["co"]), set()).add(p["birth"])
+insider = {(nm(r["이름"]), r["회사"]) for r in execs.to_dict("records") if clean(r["최대주주관계"]) not in ("", "-", "없음", "해당없음", "해당사항없음", "타인")} if len(execs) else set()
+nodes, edges = {}, {}
+def node(raw, company="", relate="", b=""):
+    if b or is_person(raw, relate):
+        n = nm(corp_name(raw)); have = births5.get((n, company)) or (exec_birth.get((n, company)) if (n, company) in insider or re.search(r"임원|이사", relate) else None) or set()
+        b = b or (next(iter(have)) if len(have) == 1 else "")
+        i = f"p:{n}:{b}" if b else f"p:{n}@{company}"
+        nodes.setdefault(i, dict(id=i, n=n, k="person")); return i
+    n = corp_name(raw); k = norm(n); k = canon.get(k, k)
+    if not k: return None
+    kind = "listed" if k in listed_by else "fund" if re.search(r"조합|펀드|사모|신탁|제\s*\d+\s*호", n) else "corp"
+    nodes.setdefault(k, dict(id=k, n=n, k=kind, code=listed_by.get(k, ""))); return k
+SKIP = re.compile(r"^(기타|자기주식|소액주주|.*(합계|소계|총계)|계|-)$")
+def latest(df):                         # 회사별로 자료가 있는 가장 최근 보고서만
+    recs = df.to_dict("records"); top = {}
+    for r in recs: top[r["회사"]] = max(top.get(r["회사"], -1), order[r["보고서"]])
+    return [r for r in recs if order[r["보고서"]] == top[r["회사"]]]
+def edge(s, t, p, k, d, w, r, **x):
+    if s and t and s != t and (s, t) not in edges: edges[(s, t)] = dict(s=s, t=t, p=p, k=k, d=d, w=w, r=r, **x)
+
+meta, verdict, gone = {}, [], set()   # gone: 최근 공시에서 지분이 0%가 된 관계
+year2 = (today - datetime.timedelta(days=730)).isoformat()
+snap = {}
+for r in latest(holders): snap.setdefault(r["회사"], []).append(r)
+market = {cc: {"Y": "코스피", "K": "코스닥", "N": "코넥스"}.get(next((r.get("corp_cls") for r in d["hold"] + d["list"]), ""), "") for cc, d in info.items()}
+for cc, (co, code) in targets.items():
+    t = norm(co); nodes[t] = dict(id=t, n=co, k="listed", code=code, m=market.get(cc, ""))
+for cc, (co, code) in targets.items():
+    t = norm(co); hold, group, top, why, base = {}, set(), None, "", ""
+    # (1) 가장 최근 정기보고서
+    main = []
+    for r in snap.get(co, []):
+        p = num(r["기말지분율"]); base = max(base, basis(r))
+        if SKIP.match(clean(r["이름"])) or re.search(r"우선|없는|종류주", r["주식종류"]) or p == 0: continue
+        i = node(r["이름"], co, clean(r["관계"])); rel = clean(r["관계"])
+        if i in hold: hold[i]["p"] = round((hold[i]["p"] or 0) + (p or 0), 2)
+        else: hold[i] = dict(p=p, d=rel, w=r["보고서"], r=r["접수번호"], dt="")
+        group.add(i)
+        if re.fullmatch(r"(?:현\)?\s*)?(?:최대주주|최다출자자|본인|최대주주\s*\(?본인\)?|본인\s*\(?최대주주\)?)", rel): main.append(i)
+    for h in hold.values(): h["dt"] = base
+    pick = lambda ids: max(ids, key=lambda i: hold[i]["p"] or 0, default=None)
+    top = pick(main) or pick(hold)
+    if top: why = hold[top]["w"]; topdate = base; topno = hold[top]["r"]
+    else: topdate, topno = "", ""
+    # (2) 그 뒤에 나온 최대주주변경 공시
+    chg = {}
+    for no in sorted(moves):
+        if need[no]["cc"] == cc: chg[moves[no]["date"]] = (no, moves[no])          # 같은 날짜는 마지막 정정본
+    for dt in sorted(chg):
+        no, c = chg[dt]
+        if dt <= base or not names(c["b"]): continue
+        first = names(c["b"])[0]; rel_of = {norm(corp_name(n)): (rel, p) for n, rel, p in c["rows"]}
+        w = "최대주주변경 공시 " + ymd(need[no]["rcept_dt"]); new = set()
+        for n, rel, p in c["rows"]:
+            i = node(n, co, rel)
+            if p: hold[i] = dict(p=p, d=rel.replace("변경후 ", ""), w=w, r=no, dt=dt)
+            else: hold.pop(i, None); gone.add((i, t))
+            if p and ("변경후" in rel.replace(" ", "") or norm(corp_name(n)) == norm(corp_name(first))): new.add(i)
+        i = node(first, co)
+        if i not in hold: hold[i] = dict(p=c["p"], d="최대주주", w=w, r=no, dt=dt)
+        top, group, why, topdate, topno = i, new | {i}, w, dt, no
+    # (3) 그 뒤에 나온 5% 보고: 전환사채 등을 뺀, 의결권 있는 주식만의 비율로 고침
+    ex, last_of = [], {}
+    for r in good:
+        if r["cc"] == cc: last_of[r["key"]] = r
+    for r in good:
+        p = r["p"]
+        if r["cc"] != cc or not p or not p["shares"]: continue
+        dt = p["base"] or p["duty"] or r["date"]
+        ids = {}
+        for q in p["hold"]:
+            i = node(q["name"], co, q.get("rel", ""), r["bd"].get(nm(corp_name(q["name"])), "")); ids[i] = round((num(q.get("votes")) or 0) / p["shares"] * 100, 2)
+        # 조합 주식이 조합원 이름으로 적힌 보고서: 주주는 조합이므로 조합 몫으로 합침
+        boss = node(p["name"], co, "", r["bd"].get(nm(corp_name(p["name"])), ""))
+        if re.search("조합", p["name"] + p["type"]) and not ids.get(boss):
+            part_ = [node(q["name"], co, q.get("rel", ""), r["bd"].get(nm(corp_name(q["name"])), "")) for q in p["people"] if "조합원" in q.get("rel", "")]
+            part_ = [i for i in part_ if i != boss and ids.get(i)]
+            if part_: ids[boss] = round(sum(ids.pop(i) for i in dict.fromkeys(part_)), 2)
+        r["ids"] = ids; r["votes"] = round(sum(ids.values()), 2)
+        for i, v in ids.items():
+            if i in hold:
+                h = hold[i]
+                if dt > h["dt"]:
+                    if abs((h["p"] or 0) - v) >= .01:
+                        was = next((e[1] for e in ex if e[0] == nodes[i]["n"]), h["p"])     # 정기보고서 때 비율
+                        ex = [e for e in ex if e[0] != nodes[i]["n"]] + [[nodes[i]["n"], was, v, r["date"], r["no"]]]
+                        h.update(p=v, w="5% 보고 " + r["date"], r=r["no"])
+                    h["dt"] = dt
+            elif top in ids and v > 0 and dt > base:
+                hold[i] = dict(p=v, d="특별관계자", w="5% 보고 " + r["date"], r=r["no"], dt=dt); group.add(i)
+    note = ""
+    if top and hold[top]["p"] == 0:     # 판정된 최대주주가 주식을 모두 내놓은 경우
+        note = f"{nodes[top]['n']}의 지분이 0%가 됐지만 새 최대주주 공시를 찾지 못함"; group.discard(top)
+        top = pick([i for i in hold if hold[i]["p"]]); 
+        if top: why, topdate, topno, group = hold[top]["w"] + " (추정)", hold[top]["dt"], hold[top]["r"], group | {top}
+    for i, h in hold.items():
+        if h["p"] == 0: gone.add((i, t))
+        else: edge(i, t, h["p"], "h", h["d"], h["w"], h["r"], dt=h["dt"], **({"g": 1} if i == top else {}))
+    total = round(sum(hold[i]["p"] or 0 for i in group if i in hold), 2) if group else None
+    chk = [["새 최대주주", hold[top]["p"] if top else None, note]] if note else []
+    for r in last_of.values():
+        if r["rate"] is None or r["date"] < year2: continue
+        i = node((r["p"] or r)["name"], co, "", (r["p"] and r["bd"].get(nm(corp_name(r["p"]["name"])))) or "")
+        if (i, t) in edges:
+            if abs(r["rate"] - (edges[(i, t)]["p"] or 0)) >= .01 and edges[(i, t)]["k"] == "h": edges[(i, t)]["f5"] = [r["rate"], "보고일 " + r["date"], r["no"]]
+        elif r["rate"] >= 5: edge(i, t, r["rate"], "5", "5% 보고(특별관계자 합산)", "보고일 " + r["date"], r["no"], dt=r["date"])
+        if top and i != top and top not in r.get("ids", {}) and i not in group and r["rate"] > (total or 0):
+            chk.append([nodes[i]["n"], r["rate"], r["date"] + (f", 의결권 있는 주식만 {r['votes']:g}%" if "votes" in r else "")])
+    ex = [e for e in ex if abs((e[1] or 0) - e[2]) >= .01]
+    meta[t] = {k: v for k, v in dict(co=co, shared=[], sum=total, chk=sorted(chk, key=lambda c: -(c[1] or 0)), ex=ex).items() if v or k in ("co", "shared", "sum")}
+    if top and hold[top]["w"] not in why: why += f" (지분율은 {hold[top]['w']})"; topdate = max(topdate, hold[top]["dt"]); topno = hold[top]["r"]
+    verdict.append({"회사": co, "종목코드": code, "최대주주": nodes[top]["n"] if top else "확인 필요", "지분율": hold[top]["p"] if top else "", "특수관계인 포함": total, "기준일": topdate, "판정 근거": why, "확인할 점": "; ".join(f"{c[0]} {c[1]}% ({c[2]})" for c in chk), "접수번호": topno})
+for r in latest(invs):
+    p, q = num(r["기말지분율"]), num(r["기말수량"])
+    if SKIP.match(clean(r["이름"])) or p == 0 or (p is None and not q): continue
+    s, k = node(r["회사"]), node(r["이름"])
+    if (s, k) in gone: continue
+    if k in meta and (s, k) not in edges: edge(s, k, p, "i", clean(r["목적"]), r["보고서"], r["접수번호"], dt=basis(r))
+    elif k not in meta: edge(s, k, p, "i", clean(r["목적"]), r["보고서"], r["접수번호"], dt=basis(r))
+
+# 손으로 넣은 관계 (출처 링크 포함)는 그대로 유지
+for n in MANUAL["nodes"]:
+    if n["id"] not in nodes: nodes[n["id"]] = n
+    elif n["id"] not in meta: nodes[n["id"]].update({k: n[k] for k in ("k", "code", "m") if n.get(k)})
+def swap(a, b):                         # a를 b로 바꿔 이름표를 하나로 합침
+    if a == b: return
+    for (s, t) in list(edges):
+        if a in (s, t):
+            e = edges.pop((s, t)); e["s"], e["t"] = (b if s == a else s), (b if t == a else t)
+            if e["s"] != e["t"] and (e["s"], e["t"]) not in edges: edges[(e["s"], e["t"])] = e
+    nodes.pop(a, None)
+hand = copy.deepcopy(MANUAL["edges"])
+def upward():                           # 5% 보고서에 적힌 법인·조합의 최대주주와 조합원을 위로 이어 붙임
+    seen = set()
+    while True:
+        ids = [i for i in nodes if i not in seen and i not in meta]
+        if not ids: return
+        for i in ids:
+            seen.add(i); L = lar.get(i)
+            if L:
+                for n in L["top"]:
+                    s = node(n, L["of"], b=L["bd"].get(nm(corp_name(n)), ""))
+                    if (s, i) not in edges: edge(s, i, L["p"] if len(L["top"]) == 1 else None, "h", "최대주주", "5% 보고서 " + L["date"] + " 기재", L["no"], dt=L["date"])
+                    if len(L["top"]) == 1: edges.get((s, i), {})["lar"] = L["date"]
+            for n, p in parts.get(i, {}).get("rows", []):
+                P_ = parts[i]; edge(node(n, nodes[i]["n"], b=P_["bd"].get(nm(corp_name(n)), "")), i, p, "h", "조합원", "5% 보고서 " + P_["date"] + " 기재", P_["no"], dt=P_["date"])
+upward()
+hand.sort(key=lambda e: e["t"] not in meta)
+for e in hand:                          # 같은 주주가 다른 표기로 두 번 나오지 않게
+    a = nodes[e["s"]]["n"]
+    for (s, t), o in list(edges.items()):
+        if t == e["t"] and s != e["s"] and s in nodes and s not in meta:
+            b = nodes[s]["n"]; near = norm(a) == norm(b) or (len(os.path.commonprefix([norm(a), norm(b)])) >= 5 and abs((o["p"] or 0) - (e["p"] or 0)) < .06)
+            if near and e["s"].startswith("p:") and not e["s"].endswith("@보완"):
+                if "@" in s: swap(s, e["s"])   # 출생연월이 확인된 쪽으로
+            elif near and e["s"].startswith("p:"):
+                old = e["s"]; [h.update({k: s}) for h in hand for k in ("s", "t") if h[k] == old]; nodes.pop(old, None)
+            elif near: swap(s, e["s"])
+upward()
+for e in hand:
+    e.pop("c", None); e["dt"] = day(e["w"]) or (ymd(e["r"]) if e["r"] else "") or "2026-12-22"
+    o = edges.get((e["s"], e["t"]))
+    if e.get("x"):                      # 기사·웹 출처: 공시 원문이 있으면 공시로 바꿈
+        proof = [(o.get("dt", ""), o["p"], o["w"], o["r"], o["k"])] if o and o.get("r") and o["p"] is not None else []
+        a = norm(corp_name(nodes[e["s"]]["n"])); cc_t = next((cc for cc, v in targets.items() if norm(v[0]) == e["t"]), None)
+        for q in info.get(cc_t, {}).get("ele", []):
+            v = num(q.get("sp_stock_lmp_rate"))
+            if v and norm(corp_name(q.get("repror"))) == a:
+                proof.append((day(q.get("rcept_dt")), v, "소유상황보고 " + day(q.get("rcept_dt")), q["rcept_no"], "h"))
+        for q in good:                  # 다른 사람이 낸 5% 보고서의 보유내역에 적힌 경우
+            if q["cc"] == cc_t and q.get("ids", {}).get(e["s"]): proof.append((q["date"], q["ids"][e["s"]], "5% 보고 " + q["date"], q["no"], "h"))
+        if proof:
+            dt, v, w, no, k = max(proof, key=lambda q: (q[0], abs(q[1] - (e["p"] or 0)) < .01, q[3]))
+            if abs(v - (e["p"] or 0)) >= .06: e["ref"] = [e["p"], e["w"], e["x"]]     # 수치가 다르면 보도는 참고로만
+            e.update(p=v, w=w, r=no, dt=dt, k=k if o else e["k"])
+            for z_ in ("x", "est"): e.pop(z_, None)
+        elif "kind.krx.co.kr" not in e["x"]: e["web"] = 1
+        if o and o.get("f5"): e["f5"] = o["f5"]
+        if o and o.get("lar"): e["lar"] = o["lar"]
+        edges[(e["s"], e["t"])] = e; continue
+    if o and o.get("dt", "") > e["dt"]: # 더 새로운 공시가 있으면 숫자만 고치고 출처 링크는 남김
+        e = {**e, **{k: o[k] for k in ("p", "w", "r", "dt", "k", "f5") if k in o}}; e.pop("est", None)
+        if not o.get("g") and e["t"] in meta: e.pop("g", None)
+    if o and o.get("lar"): e["lar"] = o["lar"]
+    edges[(e["s"], e["t"])] = e
+# 최대주주 표시(파란색): 더 최근 근거가 우선
+into = {}
+for e in edges.values(): into.setdefault(e["t"], []).append(e)
+for t, es in into.items():
+    mark = [e for e in es if e.get("g") or e.get("lar")]
+    best = max(mark, key=lambda e: (max(e.get("dt", "") if e.get("g") else "", e.get("lar", "")), 1 if e.get("add") else 0, e["p"] or 0), default=None)
+    if best is None and t not in meta: best = next((e for e in es if (e["p"] or 0) > 50), None)
+    for e in es:
+        e.pop("g", None); e.pop("lar", None)
+        if e is best: e["g"] = 1
+    if t in meta and best and best.get("add"):
+        v = next(v for v in verdict if v["회사"] == meta[t]["co"])
+        if v["최대주주"] != nodes[best["s"]]["n"] or best["dt"] >= v["기준일"]:
+            v.update({"최대주주": nodes[best["s"]]["n"], "지분율": best["p"], "기준일": best["dt"], "판정 근거": best["w"] + (" (공시 미확인, 보도)" if best.get("x") else ""), "접수번호": best["r"]})
+        if meta[t].get("sum") is None or meta[t]["sum"] < (best["p"] or 0): meta[t]["sum"] = best["p"]
+        v["특수관계인 포함"] = meta[t]["sum"]
+        if meta[t].get("chk"):
+            meta[t]["chk"] = [c for c in meta[t]["chk"] if (c[1] or 0) > (meta[t]["sum"] or 0) and c[0] not in ("새 최대주주", nodes[best["s"]]["n"])]
+for n in nodes.values():                # 구조도에도 동일인 확인 표시
+    if n["k"] == "person" and not re.search(r":\d{4}(\.\d+)?$", n["id"]):
+        at = norm(n["id"].split("@")[-1])   # 같은 곳에서 나온 기록은 빼고 셈
+        c = sum(1 for p in same.get(n["n"], []) if p["birth"] or not any(at in norm(j["co"] + j.get("role", "")) for j in p["roles"] + p["jobs"]))
+        if c: n["q"] = f"이름이 같은 기록이 {c}건 더 있지만 출생연월이 확인되지 않아 합치지 않았습니다."
+
+# 순환·상호출자: 내보낸 지분이 돌고 돌아 자기에게 오는 고리
+out = {}
+for s, t in edges: out.setdefault(s, []).append(t)
+def reach(a):
+    seen, st = set(), [a]
+    while st:
+        for t in out.get(st.pop(), []):
+            if t not in seen: seen.add(t); st.append(t)
+    return seen
+R = {n: reach(n) for n in out}
+for (s, t), e in edges.items():
+    if s in R.get(t, ()): e["c"] = 1
+    e.pop("dt", None)
+ids = {m["co"]: k for k, m in meta.items()}; share = {}
+for p in people.values():
+    cos = [j["co"] for j in p["jobs"]] if p["birth"] else []
+    for a in cos:
+        for b in cos:
+            if a != b: share.setdefault((a, b), []).append(p["name"])
+for (a, b), who in share.items(): meta[ids[a]]["shared"].append(dict(id=ids[b], n=b, who=sorted(set(who))))
+
+# ---- 오늘 변동 ----
+month = (today - datetime.timedelta(days=31)).isoformat(); day60 = (today - datetime.timedelta(days=60)).isoformat()
+feed = [dict(i=norm(r["co"]), c=r["co"], w=r["name"], d=r["date"], b=r["before"], v=r["rate"], y=r["why"], r=r["no"], **({"nw": 1} if r["before"] is None and "신규" in ((r["p"] or {}).get("kind") or r["why"]) else {}),
+    **({"fix": 1, "fx": f"{int(r['filed'][5:7])}월 {int(r['filed'][8:])}일 정정 제출"} if r["fix"] else {})) for r in reversed(good) if r["date"] >= month and r["rate"] is not None]
+big = {}
+for no in sorted(moves):
+    c = moves[no]; co = targets[need[no]["cc"]][0]
+    if c["date"] >= day60: big[(co, c["date"])] = dict(i=norm(co), d=c["date"], a=corp_name((names(c["a"]) or [c["a"]])[0]), b=corp_name((names(c["b"]) or [c["b"]])[0]), p=c["p"], y=clean(c["why"]))
+have = {k[0] for k in big}
+big = list(big.values()) + [b for b in MANUAL["big"] if b["d"] >= day60 and b["i"] in meta and nodes[b["i"]]["n"] not in have]
+
+for cc in helper:                       # 출처 확인용 회사는 '오늘 변동' 탭에서 뺌
+    if norm(targets[cc][0]) in meta: meta[norm(targets[cc][0])]["hp"] = 1
+hp = {norm(targets[cc][0]) for cc in helper}
+feed = [f for f in feed if f["i"] not in hp]; big = [b for b in big if b["i"] not in hp]
+web = [e for e in edges.values() if e.get("web")]
+data = dict(nodes=list(nodes.values()), edges=list(edges.values()), meta=meta, date=str(today), companies=len(targets) - len(helper), people=sorted(people.values(), key=lambda p: (p["name"], p["birth"] or "9")), holders=H,
+    T=dict(l=feed, big=sorted(big, key=lambda b: b["d"], reverse=True)), ver=f"손으로 넣은 관계 {len(hand)}건 (공시 {len(hand) - len(web)}, 보도 {len(web)})" + (" · 시험 실행" if 시험실행 else ""))
+if MANUAL["start"] in meta: data["start"] = MANUAL["start"]
+PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>지분·인물 지도</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard.min.css">
+<style>
+:root{--bg:#eef2f3;--card:#fff;--ink:#15232b;--mut:#5a6a73;--line:#d3dcdf;--key:#0d5c63;--red:#c2392b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10181c;--card:#19242a;--ink:#e6eef0;--mut:#9db0b8;--line:#2f3f47;--key:#6cc5c9;--red:#ff8a78;color-scheme:dark}}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Pretendard,system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere;display:flex;flex-direction:column}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:3px solid var(--key);outline-offset:2px}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+h1{font-size:18px;font-weight:700;margin:0}
+.tabs{display:flex;gap:4px}.tabs button{border:0;background:none;padding:8px 12px;border-radius:8px;color:var(--mut);font-weight:600}
+.tabs [aria-pressed=true]{background:var(--bg);color:var(--ink)}
+.s{position:relative;flex:1 1 260px;max-width:440px}.s input{width:100%;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+#sug{position:absolute;z-index:9;left:0;right:0;top:calc(100% + 4px);background:var(--card);border:1px solid var(--line);border-radius:10px;max-height:320px;overflow:auto;box-shadow:0 8px 24px #0003}
+#sug:empty{display:none}#sug button{display:flex;justify-content:space-between;gap:12px;width:100%;border:0;background:none;text-align:left;padding:10px 14px}#sug button:hover,#sug button:focus{background:var(--bg)}
+.m{color:var(--mut);font-size:13px}
+.demo{background:#ffe9b8;color:#463300;padding:8px 20px;font-size:14px}
+#map{flex:1;min-height:0;display:grid;grid-template-columns:1fr 340px}
+#stage{position:relative;min-width:0;overflow:hidden}
+#stage svg{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none}#stage svg.drag{cursor:grabbing}
+.bar{position:absolute;left:16px;top:14px;display:flex;flex-wrap:wrap;gap:8px;max-width:calc(100% - 32px)}
+.bar select,.bar button,.zoom button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:14px;min-height:36px}
+.zoom{position:absolute;right:16px;bottom:16px;display:flex;gap:6px}.zoom button{min-width:38px}
+.leg{position:absolute;left:16px;bottom:16px;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--mut);max-width:calc(100% - 210px)}
+.leg i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px;border:1.5px solid}
+.leg i.ln{height:0;width:18px;border:0;border-top:2.5px dashed;border-radius:0;vertical-align:4px}
+aside{background:var(--card);border-left:1px solid var(--line);overflow:auto;padding:20px}
+aside h2{font-size:22px;line-height:1.3;margin:0 0 2px}aside h3{font-size:15px;margin:24px 0 6px}
+.big{margin:16px 0 0;font-size:16px}.big b{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.r{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:8px 0;border-top:1px solid var(--line)}
+.r button{border:0;background:none;padding:0;text-align:left;font-weight:600}.r button:hover{color:var(--key);text-decoration:underline}
+.r span{font-variant-numeric:tabular-nums;font-weight:600}.r .m{grid-column:1/-1;font-weight:400}
+.warn{color:var(--red);font-weight:600;margin:10px 0 0}
+.note{background:var(--bg);border-radius:8px;padding:10px 12px;margin:12px 0 0;font-size:14px}
+.tg{display:inline-block;background:#1f62d6;color:#fff;border-radius:4px;font-size:12px;font-weight:600;padding:0 6px;margin-left:6px}
+a{color:var(--key)}
+#ppl{flex:1;overflow:auto;padding:20px}#ppl>div{max-width:760px;margin:0 auto}
+.p{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0}.p h2{font-size:18px;margin:0}
+.c{margin-top:12px}.c b{display:block}.lnk{border:0;background:none;color:var(--key);padding:8px 0;font-weight:600}
+#day{flex:1;overflow:auto;padding:20px}#day>div{max-width:1180px;margin:0 auto}#day h2{font-size:18px;margin:24px 0 8px}
+.ex{margin:0;padding:10px 14px;border-radius:8px;background:#ffe9b8;color:#463300;font-size:14px}
+.row{display:grid;gap:2px 16px;align-items:baseline;width:100%;border:0;border-top:1px solid var(--line);background:none;padding:12px 4px;text-align:left}.row:hover{background:var(--card)}.row b{font-weight:700}
+#chg .row{grid-template-columns:170px 1fr auto}#chg .to{font-size:17px}#chg s{color:var(--mut)}#chg .to b{color:#1f62d6}
+#mv .row{grid-template-columns:150px 1fr auto 82px}.row .num{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}.up{color:#c2392b;font-weight:700}.dn{color:#1f62d6;font-weight:700}.row .why{grid-column:2/-1;color:var(--mut);font-size:13px}
+#chk .row{grid-template-columns:1fr auto}.cols{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:40px}.hd{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}.hd h2{margin-right:auto!important}.hd+.m{margin:0 0 6px}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg button{border:0;background:none;padding:7px 14px}.seg [aria-pressed=true]{background:var(--key);color:var(--card);font-weight:600}
+@media(prefers-color-scheme:dark){#chg .to b,.dn{color:#7fb0ff}.up{color:#ff8a78}}
+@media(max-width:820px){.cols{grid-template-columns:1fr;gap:0}#chg .row,#mv .row{grid-template-columns:1fr auto}#chg .to,.row .why{grid-column:1/-1}}
+summary{cursor:pointer;color:var(--key);padding:4px 0}[hidden]{display:none!important}
+@media(max-width:820px){body{height:auto}header{padding:12px 16px}#map{display:block}#stage{height:64vh}aside{border-left:0;border-top:1px solid var(--line)}.leg{max-width:calc(100% - 180px);font-size:12px}}
+</style></head><body>
+<header><h1>지분·인물 지도</h1><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button></div>
+<div class="s"><input id="q" type="search" placeholder="회사나 사람 이름" aria-label="회사나 사람 이름" autocomplete="off"><div id="sug"></div></div><span class="m" id="info"></span></header>
+<div class="demo" id="demo" hidden>디자인 견본입니다. 회사, 인물, 숫자는 모두 지어낸 것입니다.</div>
+<main id="day"><div><p class="ex"><span id="exn"></span>개사의 실제 공시로 만들었습니다. 새 공시를 반영하려면 코랩에서 다시 실행하세요.</p>
+<h2>최근 최대주주가 바뀐 회사</h2><div id="chg"></div>
+<div class="cols"><section><div class="hd"><h2>지분 변동</h2><div class="seg" id="seg"><button data-n="0" aria-pressed="false">오늘</button><button data-n="7" aria-pressed="true">1주일</button><button data-n="30" aria-pressed="false">한 달</button></div><label><input type="checkbox" id="srt"> 변동 큰 순</label></div><p class="m" id="cnt"></p><div id="mv"></div></section>
+<section><h2>최대주주 확인 필요</h2><p class="m">5% 보고에서 최대주주 측보다 큰 비율을 신고한 곳이 있습니다. 전환사채가 포함됐을 수 있습니다.</p><div id="chk"></div></section></div></div></main>
+<main id="map" hidden><div id="stage"><svg id="v" role="img" aria-label="지분 구조도"></svg>
+<div class="bar"><button id="back" disabled>← 이전</button><select id="th" aria-label="표시할 지분율"><option value="-1">모든 지분</option><option value="1">1% 이상</option><option value="5" selected>5% 이상</option><option value="20">20% 이상</option><option value="50">50% 이상</option></select>
+<select id="dp" aria-label="표시할 단계"><option value="1">1단계</option><option value="2" selected>2단계</option><option value="3">3단계</option></select><button id="png">그림 저장</button></div>
+<div class="leg" id="leg"></div><div class="zoom"><button id="zo" aria-label="축소">−</button><button id="zi" aria-label="확대">＋</button><button id="fit">맞춤</button></div></div><aside id="side"></aside></main>
+<main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 이름만 같으면 따로 두고 ‘동일인 확인 필요’로 표시했습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
+<script id="d" type="application/json">__DATA__</script>
+<script>
+const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getElementById(i);
+const E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),Q=s=>String(s).replace(/\s/g,'').toUpperCase();
+const L=r=>/^\d{14}$/.test(r)?` <a target="_blank" rel="noopener" href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${r}">원문</a>`:'';
+const X=e=>L(e.r)+(e.x?` <a target="_blank" rel="noopener" href="${E(e.x)}">${/kind\.krx\.co\.kr/.test(e.x)?'공시(KIND)':'보도·웹 자료'}</a>${/kind\.krx\.co\.kr/.test(e.x)?'':' (공시 미확인)'}`:'')+(e.ref?`<br>참고: ${P(e.ref[0])} · ${E(e.ref[1])} <a target="_blank" rel="noopener" href="${E(e.ref[2])}">보도·웹 자료</a>`:'');
+const PE=e=>(e.est?'약 ':'')+(e.est?(+e.p.toFixed(1))+'%':P(e.p));
+const J=a=>a.filter(x=>x&&x!=='-').map(E).join(' · '),P=p=>p==null?'미기재':(+p.toFixed(2))+'%';
+const G=new Map(D.nodes.map(n=>[n.id,{...n,i:[],o:[]}]));D.edges.forEach(e=>{G.get(e.s).o.push(e);G.get(e.t).i.push(e)});
+const big=(a,b)=>(b.g?1:0)-(a.g?1:0)||(b.p??-1)-(a.p??-1),big2=(a,b)=>(b.p??-1)-(a.p??-1);G.forEach(n=>{n.i.sort(big);n.o.sort(big2)});
+$('demo').hidden=!D.demo;$('exn').textContent=D.companies;$('info').textContent=`수집일 ${D.date} · ${D.companies}개사${D.ver?' · '+D.ver:''}`;
+const dark=matchMedia('(prefers-color-scheme:dark)');
+const pal=()=>dark.matches?{bg:'#10181c',ink:'#e6eef0',mut:'#9db0b8',edge:'#5f7883',red:'#ff8a78',big:'#7fb0ff',top:['#17305a','#7fb0ff'],f:['#6cc5c9','#0b2a2d'],listed:['#19242a','#6cc5c9'],corp:['#19242a','#566a74'],fund:['#2b2740','#a99be0'],person:['#3a2d18','#e0ab58']}
+:{bg:'#eef2f3',ink:'#15232b',mut:'#5a6a73',edge:'#93a6ae',red:'#c2392b',big:'#1f62d6',top:['#d6e5ff','#1f62d6'],f:['#0d5c63','#ffffff'],listed:['#ffffff','#0d5c63'],corp:['#ffffff','#a9b7bd'],fund:['#ece8fb','#7362bd'],person:['#fff0d6','#c98a24']};
+const KIND={listed:'상장사',corp:'그 외 법인',fund:'조합·펀드',person:'개인'};
+const W=196,H=54,CX=292,RY=74;let cur,hist=[],open=new Set,box,view;
+function pick(n,up){const th=+$('th').value,a=n[up?'i':'o'];let r=a.filter(e=>th<0||(e.p??-1)>=th);if(up&&a.length&&(a[0].g||!r.length)&&!r.includes(a[0]))r=[a[0],...r];return r}
+const topOf=id=>{const e=G.get(id).i[0];return e&&e.g?e:null};
+function layout(id){const dep=+$('dp').value,pos=new Map,tree=new Set,root={id,k:[],lv:0,ch:1};pos.set(id,root);
+ for(const up of[true,false]){let lay=[root];for(let d=1;d<=dep;d++){const nx=[];for(const n of lay){const kids=[];for(const e of pick(G.get(n.id),up)){const o=up?e.s:e.t;if(!pos.has(o)){const c={id:o,k:[],lv:up?-d:d,ch:up&&n.ch&&e.g?1:0,par:n.id};pos.set(o,c);kids.push([c,e])}}
+  const key=n.id+up,cap=9;let show=kids;if(kids.length>cap&&!open.has(key)){show=kids.slice(0,cap-1);kids.slice(cap-1).forEach(([c])=>pos.delete(c.id))}
+  const arr=show.map(([c,e])=>{tree.add(e);nx.push(c);return c});if(show!==kids){const c={id:'+'+key,more:key,num:kids.length-show.length,k:[],lv:up?-d:d};pos.set(c.id,c);arr.push(c)}
+  n[up?'u':'k2']=arr;if(n!==root)n.k=arr}lay=nx}}
+ const hh=n=>n.h=Math.max(RY,n.k.reduce((s,c)=>s+hh(c),0));
+ const put=(kids,y)=>{let t=y-kids.reduce((s,c)=>s+c.h,0)/2;for(const c of kids){c.x=c.lv*CX;c.y=t+c.h/2;t+=c.h;put(c.k,c.y)}};
+ root.x=root.y=0;for(const s of['u','k2']){const a=root[s]||[];a.forEach(hh);put(a,0)}
+ let t=[...pos.values()].filter(n=>n.ch).sort((a,b)=>a.lv-b.lv)[0];
+ for(let e,k=0;t&&-t.lv>=dep&&k<20&&(e=topOf(t.id));k++){if(pos.has(e.s))break;const c={id:e.s,k:[],lv:t.lv-1,ch:1,par:t.id,x:t.x,y:t.y-96};pos.set(e.s,c);tree.add(e);t=c}
+ const ex=D.edges.filter(e=>!tree.has(e)&&pos.has(e.s)&&pos.has(e.t)&&(+$('th').value<0||(e.p??-1)>=+$('th').value));return{pos,tree,ex}}
+const wid=c=>/[\u1100-\uffff]/.test(c)?1:/[A-Z]/.test(c)?.74:.58;function cut(s,m){let w=0,o='';for(const c of s){w+=wid(c);if(w>m)return o+'…';o+=c}return o}
+function tag(n){const c=pal(),t=n.lv===-1?'최대주주':cut(G.get(n.par).n,6)+' 최대주주';let w=14;for(const h of t)w+=h===' '?4:wid(h)*11.6;const x=n.x-W/2+10,y=n.y-H/2-15;
+ return `<rect x="${x}" y="${y}" width="${w}" height="19" rx="5" fill="${c.big}"/><text x="${x+w/2}" y="${y+13.5}" text-anchor="middle" font-size="12" font-weight="700" fill="${c.bg}">${E(t)}</text>`}
+function draw(keep){const c=pal(),{pos,tree,ex}=layout(cur),lines=[],labs=[],nodes=[];
+ const lab=(x,y,t,col)=>labs.push(`<text x="${x}" y="${y}" text-anchor="middle" font-size="14" font-weight="700" fill="${col}" stroke="${c.bg}" stroke-width="5" paint-order="stroke" stroke-linejoin="round">${E(t)}</text>`);
+ let x0=-W/2,x1=W/2,y0=-H,y1=H,ln=0;const base=Math.max(...[...pos.values()].map(n=>n.y))+H/2+34;
+ const lane=(a,b)=>{const k=ln++,Y=base+k*30,p=a.x+W/2,g1=p+14+k*7,q=b.x-W/2,g2=q-24-k*7,sy=a.y+12,ey=b.y+13,s=g2>g1?1:-1,R=10;y1=Math.max(y1,Y+6);x0=Math.min(x0,g2-8);x1=Math.max(x1,g1+8);
+  const low=n=>![...pos.values()].some(m=>m!==n&&m.x===n.x&&m.y>n.y);
+  if(low(b)){const bx=b.x-50-k*12,by=b.y+H/2+5,st=low(a)?`M${a.x+40} ${a.y+H/2}V${Y-R}Q${a.x+40} ${Y} ${a.x+40+R} ${Y}`:`M${p} ${sy}H${g1-R}Q${g1} ${sy} ${g1} ${sy+R}V${Y-R}Q${g1} ${Y} ${g1+R} ${Y}`;if(b.x>a.x)return[st+`H${bx-R}Q${bx} ${Y} ${bx} ${Y-R}V${by}`,(g1+bx)/2,Y+5]}
+  return[`M${p} ${sy}H${g1-R}Q${g1} ${sy} ${g1} ${sy+R}V${Y-R}Q${g1} ${Y} ${g1+s*R} ${Y}H${g2-s*R}Q${g2} ${Y} ${g2} ${Y-R}V${ey+R}Q${g2} ${ey} ${g2+R} ${ey}H${q-5}`,(g1+g2)/2,Y+5]};
+ for(const e of[...tree,...ex]){const a=pos.get(e.s),b=pos.get(e.t),cy=e.c&&!e.g,col=e.g?c.big:cy?c.red:c.edge,w=e.g?3.6:1.3+Math.min(e.p??0,100)/100*1.2,dash=cy?'stroke-dasharray="7 4"':!e.g&&e.k==='5'?'stroke-dasharray="2 5" stroke-linecap="round"':'';let d,lx,ly;
+  if(tree.has(e)&&a.x===b.x&&a.y<b.y){const x=a.x+66;d=`M${x} ${a.y+H/2}V${b.y-H/2-5}`;lx=x+36;ly=(a.y+b.y)/2+4;x1=Math.max(x1,lx+30)}
+  else if(b.x>a.x&&(tree.has(e)||b.x-a.x<CX*1.5)){const p=a.x+W/2,q=b.x-W/2-5,m=(p+q)/2;d=`M${p} ${a.y}C${m} ${a.y} ${m} ${b.y} ${q} ${b.y}`;if(tree.has(e)){const out=b.lv>0;lx=out?q-30:p+30;const low=out?b.y>a.y+2:a.y>b.y+2;ly=(out?b.y:a.y)+(low?19:-9)}else{lx=m;ly=(a.y+b.y)/2-6}}
+  else if(b.x===a.x){const p=a.x+W/2,q=p+58;d=`M${p} ${a.y+8}C${q} ${a.y+8} ${q} ${b.y-8} ${p+5} ${b.y-8}`;lx=p+44;ly=(a.y+b.y)/2+4}
+  else [d,lx,ly]=lane(a,b);
+  lines.push([e.g?1:0,`<path d="${d}" fill="none" stroke="${col}" stroke-width="${w.toFixed(1)}" ${dash} marker-end="url(#${e.g?'b':cy?'r':'g'})"/>`]);lab(lx,ly,(cy?'↻ ':'')+PE(e),e.g?c.big:cy?c.red:c.ink)}
+ for(const n of pos.values()){x0=Math.min(x0,n.x-W/2);x1=Math.max(x1,n.x+W/2);y0=Math.min(y0,n.y-H/2);y1=Math.max(y1,n.y+H/2);
+  if(n.more){nodes.push(`<g data-more="${E(n.more)}" tabindex="0" role="button" style="cursor:pointer"><rect x="${n.x-W/2}" y="${n.y-18}" width="${W}" height="36" rx="18" fill="${c.bg}" stroke="${c.edge}" stroke-dasharray="4 4"/><text x="${n.x}" y="${n.y+5}" text-anchor="middle" font-size="14" fill="${c.mut}">${n.num}곳 더 보기</text></g>`);continue}
+  const g=G.get(n.id),f=n.id===cur,T=n.ch&&!f,[bg,bd]=f?[c.f[0],c.f[0]]:T?c.top:c[g.k],tx=f?c.f[1]:c.ink;
+  nodes.push(`<g data-id="${E(n.id)}" tabindex="0" role="button" aria-label="${E(g.n)}" style="cursor:pointer"><title>${E(g.n)}</title><rect x="${n.x-W/2}" y="${n.y-H/2}" width="${W}" height="${H}" rx="${g.k==='person'?H/2:10}" fill="${bg}" stroke="${bd}" stroke-width="${T?3:1.6}"/><text x="${n.x}" y="${n.y-1}" text-anchor="middle" font-size="17" font-weight="700" fill="${tx}">${E(cut(g.n,10.5))}</text><text x="${n.x}" y="${n.y+17}" text-anchor="middle" font-size="13" fill="${f?c.f[1]:c.mut}">${E([KIND[g.k],g.code].filter(Boolean).join(' '))}</text>${T?tag(n):''}</g>`)}
+ const mk=(i,col)=>`<marker id="${i}" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" fill="${col}"/></marker>`;
+ $('v').innerHTML=`<defs>${mk('g',c.edge)}${mk('r',c.red)}${mk('b',c.big)}</defs>${lines.sort((a,b)=>a[0]-b[0]).map(l=>l[1]).join('')}${nodes.join('')}${labs.join('')}`;
+ box=[x0-24,y0-24,x1-x0+48,y1-y0+48];if(!keep)fit();
+ $('leg').innerHTML=`<span><i style="background:${c.top[0]};border-color:${c.big}"></i><b style="color:${c.big}">최대주주</b></span><span><i class="ln" style="border-top:4px solid ${c.big}"></i>최대주주 지분</span>`+Object.keys(KIND).map(k=>`<span><i style="background:${c[k][0]};border-color:${c[k][1]}"></i>${KIND[k]}</span>`).join('')+`<span><i class="ln" style="border-color:${c.red}"></i>순환·상호출자</span><span><i class="ln" style="border-top-style:dotted;border-color:${c.edge}"></i>5% 보고</span>`}
+const setV=()=>$('v').setAttribute('viewBox',view.join(' '));
+function fit(){const r=$('stage').getBoundingClientRect(),top=64,bot=64,ah=Math.max(120,r.height-top-bot),small=r.width<700;let s=Math.min(r.width/box[2],ah/box[3],1.15);const lo=small?.62:.5;let mx=box[0]+box[2]/2,my=box[1]+box[3]/2;if(s<lo){s=lo;if(box[2]*s>r.width)mx=0;if(box[3]*s>ah)my=0}
+ view=[mx-r.width/2/s,my-(top+ah/2)/s,r.width/s,r.height/s];setV()}
+function zoom(f,px,py){const r=$('stage').getBoundingClientRect();px??=r.width/2;py??=r.height/2;const nw=view[2]/f;if(nw<r.width/3||nw>r.width*6)return;const ux=view[0]+px/r.width*view[2],uy=view[1]+py/r.height*view[3];view=[ux-(ux-view[0])/f,uy-(uy-view[1])/f,view[2]/f,view[3]/f];setV()}
+const list=(a,up)=>a.map(e=>`<div class="r"><button data-id="${E(up?e.s:e.t)}">${E(G.get(up?e.s:e.t).n)}${up&&e.g?'<span class="tg">최대주주</span>':''}</button><span>${PE(e)}</span><div class="m">${J([e.d,e.w])}${X(e)}${e.f5?`<br>5% 보고 합산 ${P(e.f5[0])} · ${E(e.f5[1])}${L(e.f5[2])}`:''}</div></div>`).join('');
+function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>e.c).length;let h=`<h2>${E(n.n)}</h2><div class="m">${J([KIND[n.k],n.m,n.code])}</div>`;
+ const main=topOf(cur);if(main)h+=`<p class="big">최대주주<br><b>${E(G.get(main.s).n)}</b> ${PE(main)}</p>${co?.sum!=null&&co.sum>main.p+.01?`<div class="m">특수관계인 포함 ${P(co.sum)}</div>`:''}`;
+ const ch=[],sn=new Set([cur]);for(let e=main;e&&!sn.has(e.s);e=topOf(e.s)){ch.push(e);sn.add(e.s)}
+ if(ch.length>1)h+=`<h3>맨 위까지 따라가기</h3>`+ch.map((e,i)=>`<div class="r"><button data-id="${E(e.s)}">${i+1}. ${E(G.get(e.s).n)}</button><span>${PE(e)}</span><div class="m">${E(G.get(e.t).n)}의 최대주주${X(e)}</div></div>`).join('')+(G.get(ch.at(-1).s).k==='person'?'':'<p class="m">그 위 주주는 수집된 자료에 없습니다. 확인이 필요합니다.</p>');
+ if(co?.chk?.length)h+=`<div class="note"><b>최대주주 확인 필요</b><br>5% 보고에서 더 큰 비율을 신고한 곳이 있습니다. 전환사채 같은 잠재 주식이 포함됐을 수 있습니다.${co.chk.map(k=>`<br>· ${E(k[0])} ${P(k[1])} (${E(k[2])})`).join('')}</div>`;
+ if(co?.ex?.length)h+=`<div class="note"><b>최근 공시로 바뀐 주주</b>${co.ex.map(k=>`<br>· ${E(k[0])} ${P(k[1])} → ${P(k[2])} (${E(k[3])})${L(k[4])}`).join('')}</div>`;
+ if(n.q)h+=`<div class="note"><b>동일인 확인 필요</b><br>${E(n.q)}</div>`;
+ if(cyc)h+=`<p class="warn">순환·상호출자 고리에 들어 있습니다.</p>`;
+ if(n.i.length)h+=`<h3>주주 ${n.i.length}</h3>`+list(n.i,1);if(n.o.length)h+=`<h3>${n.k==='person'?'보유 지분':'출자한 곳'} ${n.o.length}</h3>`+list(n.o,0);
+ if(co?.shared?.length)h+=`<h3>임원이 겹치는 회사</h3>`+co.shared.map(s=>`<div class="r"><button data-id="${E(s.id)}">${E(s.n)}</button><span></span><div class="m">${s.who.map(E).join(', ')}</div></div>`).join('');
+ if(co)h+=`<p><button class="lnk" data-co="${E(n.n)}">이 회사 임원 보기</button></p>`;else if(n.k!=='person')h+=`<p class="m">${[...n.i,...n.o].some(e=>e.add)?'이 회사는 공시와 보도로 일부 관계만 보완했습니다. 빠진 주주나 출자가 있을 수 있습니다.':'이 법인의 주주와 출자 현황은 따로 수집하지 않았습니다. 수집한 회사의 공시에 나온 관계만 보입니다.'}</p>`;
+ if(n.k==='person'){const at=n.id.split('@')[1],same=D.people.filter(p=>Q(p.name)===Q(n.n)),mine=same.filter(p=>p.birth?n.id.endsWith(':'+p.birth):at&&[...p.jobs,...(p.roles||[])].some(j=>Q(j.co+(j.role||'')).includes(Q(at)))),rs=mine.flatMap(p=>[...(p.roles||[]),...p.jobs.map(j=>({co:j.co,role:j.pos,detail:j.duty,from:j.from,no:j.no,job:1}))]);
+  if(rs.length)h+=`<h3>맡은 역할 ${rs.length}</h3>`+rs.slice(0,12).map(j=>`<div class="r"><b>${E(j.role)}</b><span></span><div class="m">${J([j.co,j.detail,j.job?j.from:(j.to||j.from)+' 5% 보고'])}${L(j.no)}</div></div>`).join('');
+  if(same.length)h+=`<p><button class="lnk" data-p="${E(n.n)}">이 이름의 기록 모두 보기</button></p>`}
+ $('side').innerHTML=h;$('side').scrollTop=0}
+function go(id,back){if(!G.has(id))return;if(cur&&!back&&cur!==id)hist.push(cur);cur=id;open.clear();$('back').disabled=!hist.length;tab(1);draw();side()}
+function tab(k){$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1);$('t2').setAttribute('aria-pressed',k===2)}
+$('t1').onclick=()=>{tab(1);if(cur)draw()};$('t2').onclick=()=>{tab(2);if(!$('out').innerHTML)$('multi').click()};
+$('back').onclick=()=>go(hist.pop(),1);$('th').onchange=$('dp').onchange=()=>{open.clear();draw()};$('fit').onclick=fit;$('zi').onclick=()=>zoom(1.25);$('zo').onclick=()=>zoom(.8);
+$('side').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.id)go(b.dataset.id);else if(b.dataset.co)people(b.dataset.co,1);else if(b.dataset.p)people(b.dataset.p)};
+const V=$('v'),pt=new Map;let moved=0,hitEl=null;
+const act=t=>{const g=t?.closest?.('g[data-id],g[data-more]');if(!g)return;if(g.dataset.more){open.add(g.dataset.more);draw()}else go(g.dataset.id)};
+V.onpointerdown=e=>{if(!pt.size){moved=0;hitEl=e.target}pt.set(e.pointerId,[e.clientX,e.clientY]);V.setPointerCapture(e.pointerId);V.classList.add('drag')};
+V.onpointermove=e=>{const o=pt.get(e.pointerId);if(!o)return;const r=V.getBoundingClientRect(),n=[e.clientX,e.clientY];if(pt.size===1){moved+=Math.abs(n[0]-o[0])+Math.abs(n[1]-o[1]);view[0]-=(n[0]-o[0])/r.width*view[2];view[1]-=(n[1]-o[1])/r.height*view[3];setV()}
+ else{moved=99;const q=[...pt].find(([k])=>k!==e.pointerId)[1],l=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);zoom(l(n,q)/Math.max(1,l(o,q)),(n[0]+q[0])/2-r.left,(n[1]+q[1])/2-r.top)}pt.set(e.pointerId,n)};
+V.onpointerup=e=>{pt.delete(e.pointerId);if(!pt.size){V.classList.remove('drag');if(moved<6)act(hitEl)}};V.onpointercancel=e=>{pt.delete(e.pointerId)};
+V.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();act(e.target)}};
+V.addEventListener('wheel',e=>{e.preventDefault();const r=V.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0015),e.clientX-r.left,e.clientY-r.top)},{passive:false});
+$('png').onclick=()=>{const s=V.cloneNode(true),[x,y,w,h]=box,c=pal();s.setAttribute('viewBox',box.join(' '));s.setAttribute('width',w*2);s.setAttribute('height',h*2);s.setAttribute('xmlns','http://www.w3.org/2000/svg');s.setAttribute('font-family','Pretendard,Apple SD Gothic Neo,Malgun Gothic,sans-serif');s.insertAdjacentHTML('afterbegin',`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c.bg}"/>`);
+ const im=new Image;im.onload=()=>{const k=document.createElement('canvas');k.width=w*2;k.height=h*2;k.getContext('2d').drawImage(im,0,0);const a=document.createElement('a');a.download=G.get(cur).n.replace(/[^0-9A-Za-z가-힣]/g,'')+'_지분구조.png';a.href=k.toDataURL('image/png');a.click()};im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(s))};
+const cos=p=>new Set([...p.jobs,...(p.roles||[])].map(j=>j.co)).size;
+const role=j=>`<div class="c"><b>${E(j.co)}</b>${J([j.role,j.detail])}<div class="m">${E(j.from===j.to?j.from:j.from+' ~ '+j.to)} 5% 보고에 기재${L(j.no)}</div></div>`;
+const roles=a=>!a?.length?'':a.slice(0,6).map(role).join('')+(a.length>6?`<details><summary>5% 보고 기록 ${a.length-6}건 더 보기</summary>${a.slice(6).map(role).join('')}</details>`:'');
+function person(p){return `<section class="p"><h2>${E(p.name)}${p.q?'<span class="tg" style="background:var(--red);color:var(--card)">동일인 확인 필요</span>':''}</h2><div class="m">${p.birth?E(p.birth)+' 출생':'출생연월 미기재'} · 회사 ${cos(p)}곳${p.q?' · 이름이 같은 다른 기록 '+p.q+'건':''}</div>`+p.jobs.map(j=>`<div class="c"><b>${E(j.co)}</b>${J([j.pos,j.reg,j.duty])}<div class="m">${E(j.from===j.to?j.from:j.from+' ~ '+j.to)}에 기재${j.term?' · 재직기간 '+E(j.term):''}${L(j.no)}</div>`+(j.career?`<details><summary>주요 경력</summary>${E(j.career)}</details>`:'')+`<details><summary>같은 보고서에 나온 임원</summary>${j.peers.length?j.peers.map(E).join(', '):'없음'}</details></div>`).join('')+roles(p.roles)+'</section>'}
+function show(ps,hs,empty){const c=80;$('out').innerHTML=(ps.length?`<p class="m">인물 ${ps.length}명${ps.length>c?' (앞 '+c+'명 표시)':''}</p>`+ps.slice(0,c).map(person).join(''):'')+(hs.length?`<section class="p"><h2>주주·계약 기록</h2><div class="m">이름만으로 찾은 기록입니다. 같은 사람이나 같은 법인인지는 원문 확인이 필요합니다.${hs.length>c?' 앞 '+c+'건만 표시.':''}</div>${hs.slice(0,c).map(h=>`<div class="c"><b>${E(h.name)} → ${E(h.co)}</b>${J([h.kind,h.detail])}<div class="m">${E(h.when)}${L(h.no)}</div></div>`).join('')}</section>`:'')||`<p>${E(empty)}</p>`}
+function people(s,co){const q=Q(s);tab(2);$('sug').innerHTML='';show(D.people.filter(p=>co?p.jobs.some(j=>Q(j.co)===q):Q(p.name).includes(q)||p.jobs.some(j=>Q(j.co).includes(q))||(p.roles||[]).some(j=>Q(j.co+j.role).includes(q))).sort((a,b)=>co?0:Q(b.name).includes(q)-Q(a.name).includes(q)),co?[]:D.holders.filter(h=>Q(h.name).includes(q)),'수집한 회사 안에서는 찾지 못했습니다.');$('ppl').scrollTop=0}
+$('multi').onclick=()=>show(D.people.filter(p=>p.birth&&cos(p)>1).sort((a,b)=>cos(b)-cos(a)),[],'두 곳 이상에 나온 인물이 없습니다.');
+$('q').oninput=()=>{const q=Q($('q').value);if(!q){$('sug').innerHTML='';return}
+ const a=[...G.values()].filter(n=>Q(n.n).includes(q)||n.code===q).sort((x,y)=>(!!D.meta[y.id]-!!D.meta[x.id])||(y.i.length+y.o.length)-(x.i.length+x.o.length)).slice(0,8),pm=new Map;for(const p of D.people)if(Q(p.name).includes(q))pm.set(p.name,pm.get(p.name)||p.jobs.length>0);const b=[...pm].slice(0,6),gn=new Set(a.map(n=>Q(n.n))),hc=[...new Set(D.holders.filter(h=>h.b&&Q(h.name).includes(q)&&!gn.has(Q(h.name))).map(h=>h.name))].filter(n=>!pm.has(n)).slice(0,6);
+ const ar=a.filter(n=>n.k!=='person'),ap=a.filter(n=>n.k==='person'),nb=n=>`<button data-id="${E(n.id)}">${E(n.n)}<span class="m">${n.k==='person'?'개인 · 구조도':KIND[n.k]}</span></button>`;
+ $('sug').innerHTML=ar.map(nb).join('')+b.map(([n,x])=>`<button data-p="${E(n)}">${E(n)}<span class="m">${x?'임원 이력':'5% 보고 인물'}</span></button>`).join('')+ap.map(nb).join('')+hc.map(n=>`<button data-p="${E(n)}">${E(n)}<span class="m">5% 보고 기록</span></button>`).join('')||'<p class="m" style="padding:0 14px">찾지 못했습니다</p>'};
+$('sug').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('sug').innerHTML='';b.dataset.id?go(b.dataset.id):people(b.dataset.p)};
+$('q').onkeydown=e=>{if(e.key==='Enter')$('sug').querySelector('button')?.click();if(e.key==='Escape')$('sug').innerHTML=''};
+document.addEventListener('click',e=>{if(!e.target.closest('.s'))$('sug').innerHTML=''});
+dark.addEventListener('change',()=>draw(1));addEventListener('resize',()=>{if(!$('map').hidden&&cur)fit()});
+const T=D.T;let days=7;
+$('t0').onclick=()=>tab(0);
+$('chg').innerHTML=!T.big.length?'<p class="m">최근 60일 안에 확인된 변경이 없습니다.</p>':T.big.map(x=>`<button class="row" data-id="${E(x.i)}"><b>${E(G.get(x.i).n)}</b><span class="to"><s>${E(x.a)}</s> → <b>${E(x.b)}</b> ${P(x.p)}</span><span class="m">${E(x.y)} · ${E(x.d.slice(5).replace('-','/'))}</span></button>`).join('');
+$('chk').innerHTML=Object.entries(D.meta).filter(([,m])=>m.chk?.length&&!m.hp).map(([i,m])=>`<button class="row" data-id="${E(i)}"><b>${E(G.get(i).n)}</b><span class="num">${P(m.chk[0][1])}</span><span class="m">최대주주 ${E(topOf(i)?G.get(topOf(i).s).n:'')} ${P(topOf(i)?.p)}</span></button>`).join('');
+function mv(){const lim=new Date(new Date(D.date)-days*864e5).toISOString().slice(0,10);let a=T.l.filter(x=>x.d>=lim&&(days||x.d===D.date));if($('srt').checked)a=[...a].sort((p,q)=>Math.abs(q.v-(q.b??(q.nw?0:q.v)))-Math.abs(p.v-(p.b??(p.nw?0:p.v))));
+ $('cnt').textContent=`${a.length}건 · ${new Set(a.map(x=>x.i)).size}개사`;
+ $('mv').innerHTML=a.map(x=>{const f=x.b==null?0:x.v-x.b;const s=x.b==null?(x.nw?'<span class="up">신규</span>':'<span class="m">직전 미기재</span>'):Math.abs(f)<.005?'<span class="m">변동 없음</span>':`<span class="${f>0?'up':'dn'}">${f>0?'▲':'▼'} ${Math.abs(f).toFixed(2)}</span>`;
+ return `<div class="row"><button class="lnk" style="padding:0;text-align:left;color:inherit;font-weight:700" data-id="${E(x.i)}">${E(G.get(x.i).n)}</button><span>${E(x.w)}</span><span class="num">${x.b==null?'':P(x.b)+' → '}<b>${P(x.v)}</b></span><span class="num">${s}</span><span class="why">${E(x.d.slice(5).replace('-','/'))} · ${x.fix?E(x.fx)+' · ':''}${E(x.y)}${L(x.r)}</span></div>`}).join('')||'<p class="m">해당 기간에 변동이 없습니다.</p>'}
+$('day').onclick=e=>{const b=e.target.closest('[data-id]');if(b){go(b.dataset.id);fit()}};
+$('seg').onclick=e=>{const b=e.target.closest('button');if(!b)return;days=+b.dataset.n;[...$('seg').children].forEach(x=>x.setAttribute('aria-pressed',x===b));mv()};$('srt').onchange=mv;mv();
+const st=D.start||Object.keys(D.meta).filter(k=>G.has(k)).sort((a,b)=>G.get(b).i.length+G.get(b).o.length-G.get(a).i.length-G.get(a).o.length)[0];if(st){go(st);tab(0)}else $('side').textContent='표시할 지분 관계가 없습니다.';
+</script></body></html>
+"""
+tail = "_시험" if 시험실행 else ""
+html_file, xlsx_file = f"지분인물지도{tail}.html", f"지분인물_원자료{tail}.xlsx"
+with open(html_file, "w", encoding="utf-8") as f:
+    f.write(PAGE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")))
+bad = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+with pd.ExcelWriter(xlsx_file) as w:
+    for title, df in [("최대주주판정", pd.DataFrame(verdict).fillna("").astype(str)), ("본문인물", pd.DataFrame(found).drop_duplicates()), ("임원", execs), ("최대주주", holders), ("최대주주변동", changes), ("5%보고", bigs), ("타법인출자", invs)]:
+        df.apply(lambda c: c.map(lambda v: bad.sub("", str(v)))).to_excel(w, sheet_name=title, index=False)
+import shutil
+for f in (html_file, xlsx_file): shutil.copy(f, SAVE)
+print(f"손으로 넣은 관계 {len(hand)}건: 공시 원문으로 연결 {len(hand) - len(web)}건, 공시를 찾지 못해 보도로 남은 것 {len(web)}건")
+for e in web: print(f"  공시 미확인: {nodes[e['s']]['n']} → {nodes[e['t']]['n']} {e['p']}%")
+body_only = sum(1 for p in people.values() if not p["jobs"])
+print(f"완성: 회사·주주 {len(nodes)}곳, 지분 관계 {len(edges)}건, 인물 {len(people)}명(이 가운데 5% 보고 본문에서 새로 찾은 인물 {body_only}명), 5% 보고 {len(good)}건")
+print(f"구글 드라이브 '지분인물지도' 폴더에도 저장했습니다: {html_file}, {xlsx_file}")
+
+# ---- 비밀번호로 잠근 화면 만들기 ----
+if len(people) < 1000 or len(edges) < 500 or len(info) < len(targets) - 3:
+    raise SystemExit("모은 자료가 평소보다 너무 적어 화면을 바꾸지 않았습니다. 기존 화면은 그대로 있습니다.")
+import base64, zlib
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
+salt, iv = os.urandom(16), os.urandom(12)
+key = PBKDF2HMAC(hashes.SHA256(), 32, salt, 600000).derive(PASSWORD.encode())
+packed = gzip.compress(open(html_file, "rb").read())
+b64 = lambda b: base64.b64encode(b).decode()
+lock = open("lock.html", encoding="utf-8").read()
+os.makedirs("site", exist_ok=True)
+with open("site/index.html", "w", encoding="utf-8") as f:
+    f.write(lock.replace("__SALT__", b64(salt)).replace("__IV__", b64(iv)).replace("__BODY__", b64(AESGCM(key).encrypt(iv, packed, None))))
+say(f"완료: 회사 {len(info)}곳, 5% 보고 {len(good)}건, 인물 {len(people)}명, 새로 받은 본문 {len(todo)}건")
+

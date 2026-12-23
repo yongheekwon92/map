@@ -1,0 +1,16 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>지분·인물 지도</title>
+<style>:root{--bg:#eef2f3;--card:#fff;--ink:#15232b;--mut:#5a6a73;--line:#d3dcdf;--key:#0d5c63;--on:#fff;--red:#c2392b;color-scheme:light}@media(prefers-color-scheme:dark){:root{--bg:#10181c;--card:#19242a;--ink:#e6eef0;--mut:#9db0b8;--line:#2f3f47;--key:#6cc5c9;--on:#0b2a2d;--red:#ff8a78;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.5 Pretendard,system-ui,sans-serif;padding:16px}
+form{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;width:100%;max-width:360px}h1{font-size:20px;margin:0 0 16px}label{display:block;font-size:14px;color:var(--mut);margin-bottom:6px}
+input[type=password]{width:100%;font:inherit;color:inherit;padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}.k{display:flex;gap:8px;align-items:center;margin:12px 0 16px;color:var(--ink)}button{width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:10px;background:var(--key);color:var(--on);cursor:pointer}button:disabled{opacity:.6}#m{color:var(--red);font-size:14px;margin:12px 0 0;min-height:21px}</style></head><body>
+<form id="f"><h1>지분·인물 지도</h1><label for="p">비밀번호</label><input id="p" type="password" autocomplete="current-password" required autofocus><label class="k"><input id="k" type="checkbox"> 이 기기에서 기억하기</label><button id="b">열기</button><p id="m" role="alert"></p></form>
+<script>
+(()=>{const S="__SALT__",I="__IV__",B="__BODY__",$=i=>document.getElementById(i),u=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const mem={get(){try{return localStorage.getItem('jd')}catch{return null}},set(v){try{v?localStorage.setItem('jd',v):localStorage.removeItem('jd')}catch{}}};
+async function open_(pw,keep){$('b').disabled=true;$('b').textContent='여는 중…';$('m').textContent='';let h;
+ try{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']),a=await crypto.subtle.deriveKey({name:'PBKDF2',salt:u(S),iterations:600000,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['decrypt']),d=await crypto.subtle.decrypt({name:'AES-GCM',iv:u(I)},a,u(B));
+  h=await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream('gzip'))).text()}
+ catch{mem.set(null);$('b').disabled=false;$('b').textContent='열기';$('m').textContent='비밀번호가 맞지 않습니다.';return}
+ if(keep)mem.set(pw);document.open();document.write(h);document.close()}
+$('f').onsubmit=e=>{e.preventDefault();open_($('p').value.trim(),$('k').checked)};const v=mem.get();if(v)open_(v,1)})();
+</script></body></html>
