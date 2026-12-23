@@ -1,0 +1,50 @@
+name: 지분인물지도 갱신
+on:
+  workflow_dispatch:            # Run workflow 버튼
+  schedule:
+    - cron: "7 21 * * 0-4"      # 평일 오전 6시 7분 (한국 시간)
+    - cron: "7 10 * * 1-5"      # 평일 오후 7시 7분 (한국 시간)
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency: { group: map, cancel-in-progress: false }
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    env:
+      DART_KEY: ${{ secrets.DART_KEY }}
+      PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
+      MY_LIST: ${{ secrets.MY_LIST }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q requests pandas openpyxl cryptography
+      - name: 받아둔 자료 꺼내기
+        uses: actions/cache/restore@v4
+        with: { path: data.enc, key: "data-${{ github.run_id }}-${{ github.run_attempt }}", restore-keys: data- }
+      - run: |
+          if [ -f data.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PAGE_PASSWORD -in data.enc | tar x || echo "이전 자료를 열지 못해 새로 받습니다."; rm -f data.enc; fi
+      - name: 공시 수집과 화면 만들기
+        run: python update.py
+      - name: 받은 자료 잠가서 보관
+        if: always()
+        run: |
+          if [ -d data/받은자료 ]; then tar c data/받은자료 | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PAGE_PASSWORD -out data.enc; fi
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: data.enc, key: "data-${{ github.run_id }}-${{ github.run_attempt }}" }
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      - name: 실행 기록 남기기 (60일 쉬면 예약이 꺼지는 것을 막음)
+        run: |
+          TZ=Asia/Seoul date "+%Y-%m-%d %H:%M" > last_update.txt
+          git config user.name "auto-update"; git config user.email "actions@users.noreply.github.com"
+          git add last_update.txt && git commit -qm "갱신 기록" && git pull -q --rebase && git push -q || true
