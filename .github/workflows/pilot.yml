@@ -1,0 +1,20 @@
+name: 전체 기간 시험
+on:
+  workflow_dispatch:
+  push: { branches: [main], paths: [pilot.py, .github/workflows/pilot.yml] }
+permissions: { contents: read }
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DART_KEY: ${{ secrets.DART_KEY }}
+      PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
+      MY_LIST: ${{ secrets.MY_LIST }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q requests pandas openpyxl cryptography
+      - run: python pilot.py
