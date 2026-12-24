@@ -1,4 +1,4 @@
-name: 전체 기간 시험
+name: 점검
 on:
   workflow_dispatch:
   push: { branches: [main], paths: [pilot.py, .github/workflows/pilot.yml] }
@@ -12,9 +12,15 @@ jobs:
       PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
       MY_LIST: ${{ secrets.MY_LIST }}
       PYTHONUNBUFFERED: "1"
+      ONE: "6df95bd00863"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q requests pandas openpyxl cryptography
+      - name: 받아둔 자료 꺼내기
+        uses: actions/cache/restore@v4
+        with: { path: data.enc, key: "data-${{ github.run_id }}-${{ github.run_attempt }}", restore-keys: data- }
+      - run: |
+          if [ -f data.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PAGE_PASSWORD -in data.enc | tar x || echo "이전 자료를 열지 못해 새로 받습니다."; rm -f data.enc; fi
       - run: python pilot.py
