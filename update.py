@@ -946,11 +946,15 @@ a{color:var(--key)}
 @media(max-width:820px){.cols{grid-template-columns:1fr;gap:0}#chg .row,#mv .row{grid-template-columns:1fr auto}#chg .to,.row .why{grid-column:1/-1}}
 summary{cursor:pointer;color:var(--key);padding:4px 0}[hidden]{display:none!important}
 @media(max-width:820px){body{height:auto}header{padding:12px 16px}#map{display:block}#stage{height:64vh}aside{border-left:0;border-top:1px solid var(--line)}.leg{max-width:calc(100% - 180px);font-size:12px}}
+#ov{flex:1;overflow:auto;padding:20px}#ov>div{max-width:860px;margin:0 auto}.ob{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 10px}.ob select{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+#ovl details{border-top:1px solid var(--line)}#ovl summary{display:grid;grid-template-columns:34px minmax(110px,190px) 58px 1fr;gap:2px 12px;align-items:baseline;padding:12px 4px;color:var(--ink);list-style:none}#ovl summary::-webkit-details-marker{display:none}#ovl summary:hover{background:var(--card)}
+#ovl summary i{font-style:normal;color:var(--mut);font-variant-numeric:tabular-nums}#ovl summary em{font-style:normal;font-weight:700;color:var(--key);font-variant-numeric:tabular-nums}#ovl .in{padding:0 4px 16px 50px}
+@media(max-width:820px){.tabs{flex-wrap:wrap}#ov .seg{flex-wrap:wrap}#ov .seg button{flex:1 1 45%}#ovl summary{grid-template-columns:26px 1fr auto}#ovl summary .m{grid-column:2/-1}#ovl .in{padding-left:30px}}
 </style></head><body>
-<header><h1>지분·인물 지도</h1><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button></div>
+<header><h1>지분·인물 지도</h1><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button></div>
 <div class="s"><input id="q" type="search" placeholder="회사나 사람 이름" aria-label="회사나 사람 이름" autocomplete="off"><div id="sug"></div></div><span class="m" id="info"></span></header>
 <div class="demo" id="demo" hidden>디자인 견본입니다. 회사, 인물, 숫자는 모두 지어낸 것입니다.</div>
-<main id="day"><div><p class="ex"><span id="exn"></span>개사의 실제 공시로 만들었습니다. 새 공시를 반영하려면 코랩에서 다시 실행하세요.</p>
+<main id="day"><div><p class="ex"><span id="exn"></span>개사의 실제 공시로 만들었습니다. 평일 아침과 저녁에 자동으로 갱신됩니다.</p>
 <h2>최근 최대주주가 바뀐 회사</h2><div id="chg"></div>
 <div class="cols"><section><div class="hd"><h2>지분 변동</h2><div class="seg" id="seg"><button data-n="0" aria-pressed="false">오늘</button><button data-n="7" aria-pressed="true">1주일</button><button data-n="30" aria-pressed="false">한 달</button></div><label><input type="checkbox" id="srt"> 변동 큰 순</label></div><p class="m" id="cnt"></p><div id="mv"></div></section>
 <section><h2>최대주주 확인 필요</h2><p class="m">5% 보고에서 최대주주 측보다 큰 비율을 신고한 곳이 있습니다. 전환사채가 포함됐을 수 있습니다.</p><div id="chk"></div></section></div></div></main>
@@ -959,6 +963,8 @@ summary{cursor:pointer;color:var(--key);padding:4px 0}[hidden]{display:none!impo
 <select id="dp" aria-label="표시할 단계"><option value="1">1단계</option><option value="2" selected>2단계</option><option value="3">3단계</option></select><button id="png">그림 저장</button></div>
 <div class="leg" id="leg"></div><div class="zoom"><button id="zo" aria-label="축소">−</button><button id="zi" aria-label="확대">＋</button><button id="fit">맞춤</button></div></div><aside id="side"></aside></main>
 <main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 이름만 같으면 따로 두고 ‘동일인 확인 필요’로 표시했습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
+<main id="ov" hidden><div><div class="ob"><div class="seg" id="os"><button data-k="p" aria-pressed="true">확인된 인물</button><button data-k="n" aria-pressed="false">이름만 같은 인물</button><button data-k="c" aria-pressed="false">조합·법인</button><button data-k="m" aria-pressed="false">담보권자·전주</button></div>
+<select id="oy" aria-label="기간"><option value="0">최근 10년</option><option value="3">최근 3년</option><option value="1">최근 1년</option></select><label id="ofl"><input type="checkbox" id="of" checked> 금융사 관련 기록 빼기</label></div><p class="m" id="on"></p><div id="ovl"></div></div></main>
 <script id="d" type="application/json">__DATA__</script>
 <script>
 const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getElementById(i);
@@ -1033,8 +1039,30 @@ function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>
   if(same.length)h+=`<p><button class="lnk" data-p="${E(n.n)}">이 이름의 기록 모두 보기</button></p>`}
  $('side').innerHTML=h;$('side').scrollTop=0}
 function go(id,back){if(!G.has(id))return;if(cur&&!back&&cur!==id)hist.push(cur);cur=id;open.clear();$('back').disabled=!hist.length;tab(1);draw();side()}
-function tab(k){$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1);$('t2').setAttribute('aria-pressed',k===2)}
+function tab(k){$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('ov').hidden=k!==3;$('t3').setAttribute('aria-pressed',k===3);$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1);$('t2').setAttribute('aria-pressed',k===2)}
 $('t1').onclick=()=>{tab(1);if(cur)draw()};$('t2').onclick=()=>{tab(2);if(!$('out').innerHTML)$('multi').click()};
+$('t3').onclick=()=>{tab(3);if(!$('ovl').innerHTML)ov()};
+const FIN=/은행|증권|캐피탈|보험|화재|생명|카드|금고|거래소|국민연금|자산운용|투자운용|자산신탁|투자신탁|금융지주|금융투자|모태펀드|여신|대부|리드코프|미래에셋대우|시큐리티|모건/,GEN=/확인\s*필요|^(기타|개인|특수관계|공동보유|보고자|본인|상동|해당|소액|자기주식|자사주|우리사주|미정|없음|합계|발행회사|임원|직원|주주|채권자|채무자|매수인|매도인|양수인|양도인|투자자|조합원|최대주주|대표)|개인$|특수관계|^LLC$|\d+인$|외\s*\d+/;
+const NK=s=>Q(String(s).replace(/\([^)]*\)?|㈜|주식회사/g,'')).replace(/^더블유/,'W').replace(/^케이비/,'KB').replace(/^엔에이치/,'NH').replace(/^아이비케이/,'IBK');
+const YR=s=>Math.max(0,...(String(s).match(/20\d\d-\d\d-\d\d|20\d\d/g)||[]).map(x=>x.length>4?+x.slice(0,4)+(+x.slice(5,7)-1)/12+(+x.slice(8)-1)/365:+x+.99));
+const OV=(()=>{const pn=new Set([...D.people.map(p=>NK(p.name)),...D.nodes.filter(n=>n.k==='person').map(n=>NK(n.n))]),cn=new Set(D.nodes.filter(n=>n.k!=='person').map(n=>NK(n.n))),R=[];
+ const isP=n=>{const k=NK(n);return (pn.has(k)&&!cn.has(k))||(pn.has(k)||!cn.has(k))&&(/^[김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민진나지엄채원천방공현함변염여추도소석선설마길연위표명기반라왕금옥육인맹제모탁국어은편용][가-힣]{2}$/.test(k))};
+ const add=(o)=>{if(!o.co||NK(o.name)===NK(o.co)||GEN.test(o.name)||NK(o.name).length<2)return;o.y=YR(o.when);o.lend=/담보 계약|자금 대여/.test(o.what);o.fin=FIN.test(o.name+' '+o.what+' '+(o.why||''));R.push(o)};
+ for(const p of D.people){for(const j of p.jobs)add({name:p.name,birth:p.birth,per:1,co:j.co,what:j.pos,why:j.duty,when:(j.from===j.to?j.from:j.from+' ~ '+j.to)+' 기재',no:j.no,job:1});for(const j of p.roles||[])add({name:p.name,birth:p.birth,per:1,co:j.co,what:j.role,why:j.detail,when:(j.from===j.to?j.from:j.from+' ~ '+j.to)+' 5% 보고',no:j.no})}
+ for(const h of D.holders)add({name:h.name,per:isP(h.name)?1:0,co:h.co,what:h.kind,why:h.detail,when:h.when,no:h.no});return R})();
+const NOW=YR(D.date);let ok='p',og=[],omap;
+function ov(){const yr=+$('oy').value,nf=$('of').checked&&ok!=='m',M=new Map;$('ofl').hidden=ok==='m';
+ for(const r of OV){if(yr&&r.y<NOW-yr)continue;if(ok==='m'){if(!r.lend)continue}else{if(nf&&r.fin)continue;if(ok==='c'?r.per:!r.per)continue;if(ok==='p'&&!r.birth)continue}
+  const k=NK(r.name)+(ok==='p'?'|'+r.birth:'');let g=M.get(k);if(!g)M.set(k,g={k,name:r.name.replace(/\(주\)|㈜|주식회사/g,'').trim().replace(/\s*\((대표|업무|무한)[^)]*\)?/g,''),birth:r.birth,cs:new Map,bs:new Set,nob:0,per:r.per});if(!g.cs.has(r.co))g.cs.set(r.co,[]);g.cs.get(r.co).push(r);r.birth?g.bs.add(r.birth):g.nob=1}
+ og=[...M.values()].filter(g=>g.cs.size>1&&(ok!=='n'||g.bs.size>1||g.nob));og.forEach(g=>g.last=Math.max(...[...g.cs.values()].flat().map(r=>r.y)));og.sort((a,b)=>b.cs.size-a.cs.size||b.last-a.last||(a.name<b.name?-1:1));omap=new Map(og.map(g=>[g.k,g]));
+ $('on').innerHTML={p:'이름과 출생연월이 모두 같은 사람만 셌습니다. 공시에 출생연월이 없는 기록은 빠지므로 실제보다 적을 수 있습니다.',n:'<b style="color:var(--red)">동일인 확인 필요.</b> 이름만 같은 기록을 모은 것이라 서로 다른 사람이 섞여 있을 수 있습니다.',c:'이름이 같은 조합·법인을 묶었습니다. 이름만 같은 다른 곳일 수 있으니 원문을 확인하세요.',m:'5% 보고에 담보 계약 상대방이나 자금 대여자로 적힌 곳입니다. 이미 끝난 계약도 들어 있습니다.'}[ok]+` 수집한 ${D.companies}개사 기준, 두 곳 이상 ${og.length}${ok==='c'||ok==='m'?'곳':'명'}.`;
+ $('ovl').innerHTML=og.slice(0,150).map((g,i)=>`<details data-k="${E(g.k)}"><summary><i>${i+1}</i><b>${E(g.name)}${ok==='p'?` <span class="m" style="font-weight:400">${E(g.birth)}</span>`:''}</b><em>${g.cs.size}곳</em><span class="m">${[...g.cs.keys()].slice(0,8).map(E).join(', ')}${g.cs.size>8?' 외 '+(g.cs.size-8)+'곳':''}</span></summary><div class="in"></div></details>`).join('')+(og.length>150?'<p class="m">상위 150개만 표시했습니다.</p>':'')||'<p>해당하는 기록이 없습니다.</p>'}
+function ovin(g){const near=og.filter(x=>x!==g).map(x=>[x,[...x.cs.keys()].filter(c=>g.cs.has(c))]).filter(x=>x[1].length>1).sort((a,b)=>b[1].length-a[1].length||a[0].cs.size-b[0].cs.size).slice(0,8);
+ return (ok==='n'&&g.bs.size?`<p class="m">공시에 적힌 출생연월: ${[...g.bs].sort().map(E).join(', ')}${g.nob?' · 출생연월이 없는 기록도 있음':''}</p>`:'')+[...g.cs].map(([c,a])=>[c,a.sort((x,y)=>y.y-x.y)]).sort((a,b)=>b[1][0].y-a[1][0].y).map(([c,a])=>{const u=[...new Map(a.map(r=>[r.what+r.why,r])).values()];const f=r=>`<div>${J([r.what,r.why])}<span class="m"> ${E(r.when)}${L(r.no)}</span></div>`;return `<div class="c"><b>${E(c)}</b>${u.slice(0,3).map(f).join('')}${u.length>3?`<details style="border:0"><summary style="display:block;color:var(--key);padding:4px 0">${u.length-3}건 더 보기</summary>${u.slice(3).map(f).join('')}</details>`:''}</div>`}).join('')
+ +(near.length?`<div class="note"><b>같은 회사들에 함께 나온 ${ok==='c'||ok==='m'?'곳':'인물'}</b>${near.map(([x,c])=>`<br><button class="lnk" style="padding:2px 0" data-j="${E(x.k)}">${E(x.name)}</button> ${c.length}곳 <span class="m">${c.map(E).join(', ')}</span>`).join('')}</div>`:'')+`<p><button class="lnk" data-p="${E(g.name)}">이 이름의 기록 모두 보기</button></p>`}
+$('ovl').addEventListener('toggle',e=>{const d=e.target,k=d.dataset?.k;if(k&&d.open){const b=d.querySelector('.in');if(!b.innerHTML)b.innerHTML=ovin(omap.get(k))}},true);
+$('ovl').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.p)people(b.dataset.p);else if(b.dataset.j){const t=[...$('ovl').children].find(x=>x.dataset.k===b.dataset.j);if(t){t.open=true;t.scrollIntoView({block:'start'})}else people(omap.get(b.dataset.j).name)}};
+$('os').onclick=e=>{const b=e.target.closest('button');if(!b)return;ok=b.dataset.k;[...$('os').children].forEach(x=>x.setAttribute('aria-pressed',x===b));ov()};$('oy').onchange=$('of').onchange=ov;
 $('back').onclick=()=>go(hist.pop(),1);$('th').onchange=$('dp').onchange=()=>{open.clear();draw()};$('fit').onclick=fit;$('zi').onclick=()=>zoom(1.25);$('zo').onclick=()=>zoom(.8);
 $('side').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.id)go(b.dataset.id);else if(b.dataset.co)people(b.dataset.co,1);else if(b.dataset.p)people(b.dataset.p)};
 const V=$('v'),pt=new Map;let moved=0,hitEl=null;
