@@ -12,12 +12,17 @@ try: MY = json.loads(os.environ.get("MY_LIST", ""))
 except ValueError: raise SystemExit("Secrets의 MY_LIST를 읽지 못했습니다. 파일 내용을 처음부터 끝까지 복사했는지 확인하세요.") from None
 COMPANIES = [tuple(x) for x in MY["companies"]]
 HELPERS = [tuple(x) for x in MY["helpers"]]
+_old = {c for _, c in COMPANIES}; _help = {c for _, c in HELPERS}
+MORE = list({x[1]: tuple(x) for x in MY.get("more", []) if x[1] not in _old}.values())     # 나중에 더한 회사
+COMPANIES += MORE
+HELPERS = [x for x in HELPERS if x[1] not in {c for _, c in COMPANIES}]                    # 출처 확인용이던 회사를 더하면 정식 회사로
+EXTRA = {c for _, c in MORE} - _help                                                      # 자료를 다 받은 뒤에 화면에 넣을 회사
 TEST = []
 say, print = print, lambda *a, **k: None      # 실행 기록은 공개되므로 회사·인물 이름을 찍지 않음
 
 
 #@title 2. 공시 수집 (끊기면 다시 '모두 실행'을 누르세요. 이어서 받습니다)
-import os, requests, zipfile, io, re, time, datetime, json, gzip, glob, html
+import os, requests, zipfile, io, re, time, datetime, json, gzip, glob, html, threading
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
@@ -28,9 +33,16 @@ session = requests.Session()
 class Stop(RuntimeError): pass          # 더 진행하면 안 되는 오류 (인증키, 하루 한도)
 today = datetime.datetime.now(ZoneInfo("Asia/Seoul")).date()
 
+START, DAY_CAP, TIME_CAP = time.time(), 15000, 4 * 3600    # 새 회사 첫 수집은 하루 1만5천 번, 한 번에 4시간까지만 (나머지는 매일 갱신 몫)
+use_file, use_lock = SAVE + "/받은자료/사용량.json.gz", threading.Lock()
+used = {"day": str(today), "n": 0}
+def room():                             # 새 회사를 더 받아도 되는지
+    return used["n"] < DAY_CAP and time.time() - START < TIME_CAP
+
 def fetch(path, **params):
     why = ""
     for attempt in range(5):
+        with use_lock: used["n"] += 1
         try:
             r = session.get(API + path, params={"crtfc_key": KEY, **params}, timeout=(15, 90))
             if r.status_code == 200:
@@ -72,6 +84,9 @@ def load(path):
     except (OSError, ValueError, EOFError):
         return None
 
+_u = load(use_file)
+if _u and _u.get("day") == used["day"]: used["n"] = _u["n"]
+
 # ---- 회사 고유번호 ----
 print("DART 접속 중...")
 corp_file = SAVE + "/받은자료/회사목록.zip"
@@ -102,6 +117,9 @@ for name, code in [c for c in COMPANIES if c[1] in TEST or not 시험실행] + H
     else:
         print(f"  DART 목록에서 찾지 못함: {name}({code})")
 helper = {cc for cc, v in targets.items() if v[1] in {c for _, c in HELPERS}}
+extra = {cc for cc, v in targets.items() if v[1] in EXTRA}
+ready_file = SAVE + "/받은자료/완료회사.json.gz"
+ready = {cc for cc in extra if targets[cc][1] in set(load(ready_file) or [])}      # 이미 화면에 들어간 새 회사
 print(f"대상 {len(targets) - len(helper)}개사 + 공시 출처 확인용 {len(helper)}개사")
 
 # ---- 정기보고서: 임원, 최대주주, 출자 (최근 3개 사업보고서 + 올해 반기·3분기) ----
@@ -112,7 +130,7 @@ YEARS = 1 if 시험실행 else 10
 since = (today - datetime.timedelta(days=round(365.25 * YEARS))).strftime("%Y%m%d")
 since2 = (today - datetime.timedelta(days=730)).strftime("%Y%m%d")
 
-def filings(cc, ty, bgn):               # 공시 목록 (정정공시 포함)
+def filings(cc, ty, bgn):               # 공시 목록 (정정공시 포함). ty가 None이면 모든 종류
     out, page = [], 1
     while True:
         d = call("list.json", corp_code=cc, pblntf_ty=ty, bgn_de=bgn, end_de=today.strftime("%Y%m%d"), last_reprt_at="N", page_no=page, page_count=100)
@@ -121,12 +139,23 @@ def filings(cc, ty, bgn):               # 공시 목록 (정정공시 포함)
         page += 1
 
 ISSUE = re.compile(r"(?:전환사채|신주인수권부사채|교환사채)권?발행결정|유(?:상증자|무상증자)결정")
+WATCH = re.compile(r"사업보고서|반기보고서|분기보고서|대량보유|최대주주|소유상황|발행결정|증자결정|철회")
 def periodic(cc, code):
     path = f"{SAVE}/받은자료/정기_{code}.json.gz"
-    old = load(path)
-    if old and time.time() - old["at"] < 3 * 3600 and old["years"] >= YEARS and "ele" in old and "b" in old:
+    old = load(path); per = [p[2] for p in PERIODS]
+    if not (old and old["years"] >= YEARS and "ele" in old and "b" in old and old.get("hp") == (cc in helper) and old.get("per") == per): old = None
+    if old and time.time() - old["at"] < 3 * 3600:
         return old
-    d = {"at": time.time(), "years": YEARS, "exec": [], "hold": [], "inv": [], "chg": [], "big": []}
+    # 지난번 뒤로 새 공시가 있는지 한 번만 물어보고, 볼 만한 공시가 없으면 받아둔 자료를 그대로 씀.
+    # 최근 이틀 공시는 DART 표 자료가 늦게 올라올 수 있어 다시 받고, 놓친 것이 없게 5~9일마다 전부 새로 받음
+    asof = today if not old else datetime.date.fromisoformat(old["day"])
+    new = filings(cc, None, (asof - datetime.timedelta(days=3)).strftime("%Y%m%d"))
+    two = (today - datetime.timedelta(days=2)).strftime("%Y%m%d")
+    if old and time.time() - old["full"] < (5 + sum(map(ord, code)) % 5) * 86400:
+        if not any(WATCH.search(re.sub(r"\s", "", r["report_nm"])) and (r["rcept_no"] not in old["known"] or r["rcept_dt"] >= two) for r in new):
+            old.update(at=time.time(), day=str(today), known=[r["rcept_no"] for r in new]); save(path, old)
+            return old
+    d = {"at": time.time(), "full": time.time(), "day": str(today), "known": [r["rcept_no"] for r in new], "per": per, "hp": cc in helper, "years": YEARS, "exec": [], "hold": [], "inv": [], "chg": [], "big": []}
     for y, rc, label in PERIODS:
         p = dict(corp_code=cc, bsns_year=str(y), reprt_code=rc)
         for k, api in (("exec", "exctvSttus"), ("hold", "hyslrSttus"), ("inv", "otrCprInvstmntSttus"), ("chg", "hyslrChgSttus")):
@@ -141,12 +170,16 @@ def periodic(cc, code):
     return d
 
 info, failed = {}, []
-for i, (cc, (name, code)) in enumerate(targets.items(), 1):
+halt = ""                               # 새 회사 수집을 여기서 멈춘 까닭
+for i, (cc, (name, code)) in enumerate(sorted(targets.items(), key=lambda t: t[0] in extra - ready), 1):     # 이미 화면에 있는 회사부터
+    fresh = cc in extra - ready
+    if fresh and (halt or not room()): continue
     print(f"\r[1/2] 정기보고서와 공시 목록 {i}/{len(targets)} {name}" + " " * 20, end="")
     try:
         info[cc] = periodic(cc, code)
     except Stop as err:
-        print(); raise RuntimeError(str(err)) from None
+        if fresh: halt = str(err); continue
+        save(use_file, used); raise RuntimeError(str(err)) from None
     except RuntimeError:
         old = load(f"{SAVE}/받은자료/정기_{code}.json.gz")
         if old: info[cc] = old
@@ -179,60 +212,6 @@ def document(no):
         try: return scrub(b.decode(enc))
         except UnicodeDecodeError: pass
     return scrub(b.decode("cp949", "replace"))
-
-need = {}
-for cc, d in info.items():
-    for r in d["list"] + d.get("b", []):
-        if r["rcept_dt"] >= (since2 if "최대주주" in r["report_nm"] else since) and "철" not in (r.get("rm") or ""):   # 철회된 보고서 제외
-            need[r["rcept_no"]] = {**r, "cc": cc}
-docs, SAVED = {}, SAVE + "/받은자료"         # 접수번호 -> 본문
-def retry(f, ok, n=5):                  # 드라이브가 파일 목록이나 내용을 늦게 내줄 때가 있어 잠시 쉬었다 다시 읽음
-    for k in range(n):
-        try: v = f()
-        except OSError: v = None
-        if ok(v): return v
-        time.sleep(2 * (k + 1))
-    return v
-stored = retry(lambda: os.listdir(SAVED), lambda v: v and any(x.startswith("본문_") for x in v), 5 if os.path.exists(f"{SAVED}/회사목록.zip") else 1) or []
-index = load(f"{SAVED}/파일목록.json.gz") or []      # 목록이 안 읽혀도 이름으로 바로 열 수 있게 따로 적어 둠
-index = sorted({x for x in stored if x.startswith("본문_") and x.endswith(".json.gz")} | set(index))
-unread = []
-for k, name in enumerate(index, 1):
-    part = retry(lambda: load(f"{SAVED}/{name}"), lambda v: v is not None, 3)
-    if part is None: unread.append(name)
-    else: docs.update({k_: v for k_, v in part.items() if k_ in need})
-    if k % 10 == 0: print(f"\r  저장된 파일 여는 중 {k}/{len(index)}", end="")
-print(f"\n저장된 본문 파일 {len(index)}개" + (f", 이 가운데 {len(unread)}개는 읽지 못함" if unread else ""))
-if len(unread) > 5:
-    raise RuntimeError("드라이브에 저장된 파일을 읽지 못했습니다. 처음부터 다시 받지 않도록 멈췄습니다. 런타임 → 런타임 연결 해제 및 삭제 후 다시 모두 실행을 누르세요.")
-todo = [n for n in sorted(need, reverse=True) if n not in docs]
-print(f"\n[2/2] 보고서 본문 {len(need)}건 중 {len(docs)}건은 이미 받음, 남은 것 {len(todo)}건")
-
-def one(no):
-    try:
-        x = document(no); time.sleep(0.2); return no, x, None
-    except Stop as err: return no, None, str(err)
-    except Exception: return no, None, None
-t0, stop, got = time.time(), None, 0
-with ThreadPoolExecutor(4) as pool:
-    for i in range(0, len(todo), 40):   # 40건마다 저장
-        part = {}
-        for no, x, err in pool.map(one, todo[i:i+40]):
-            if x is not None: part[no] = x
-            stop = stop or err
-        if part:
-            name = f"본문_{time.time_ns()}.json.gz"
-            save(f"{SAVED}/{name}", part); docs.update(part); index.append(name)
-            save(f"{SAVED}/파일목록.json.gz", index)
-        done = min(i + 40, len(todo)); left = (time.time() - t0) / done * (len(todo) - done) / 60
-        print(f"\r  {done}/{len(todo)}건 저장됨, 남은 시간 약 {left:.0f}분" + " " * 10, end="")
-        if stop: break
-if stop: print(); raise RuntimeError(stop)
-save(f"{SAVED}/파일목록.json.gz", index)
-miss = [n for n in need if n not in docs]
-nofile = [n for n, x in docs.items() if not x]
-docs = {n: x for n, x in docs.items() if x}
-print(f"\n수집 완료: 본문 {len(docs)}건" + (f", DART에 본문 파일이 없는 보고서 {len(nofile)}건 (목록과 원문 링크만 남김)" if nofile else "") + (f", 못 받은 것 {len(miss)}건 (다시 실행하면 재시도합니다)" if miss else ""))
 
 #@title 3. 보고서 본문에서 인물 뽑기
 norm = lambda s: re.sub(r"주식회사|유한회사|\(주\)|\(유\)|㈜|[^0-9A-Za-z가-힣]", "", s or "").upper()
@@ -433,32 +412,6 @@ def parse(x):
     d["corps"] = corps
     return d
 
-parsed, odd = {}, []
-for n, (no, x) in enumerate(docs.items(), 1):
-    if "대량보유" not in need[no]["report_nm"]: continue
-    try:
-        p = parse(x)
-        if not p["name"] or p["rate"] is None: odd.append(no)
-        parsed[no] = p
-    except Exception:
-        odd.append(no)
-    if n % 50 == 0: print(f"\r읽는 중 {n}/{len(docs)}", end="")
-# 어느 법인의 대표·최대주주인지 못 정한 표: 같은 회사의 다른 보고서에서 대표와 최대주주가 똑같은 법인이 하나뿐이면 그 법인으로
-who = lambda s: (tuple(sorted(norm(n) for n in names(s["rep"]))), tuple(sorted(norm(corp_name(n)) for n in names(s["top"]))))
-known = {}
-for no, p in parsed.items():
-    for s in p["subs"]:
-        if s.get("of") and all(who(s)): known.setdefault((need[no]["cc"], who(s)), {})[norm(corp_name(s["of"]))] = s["of"]
-for no, p in parsed.items():
-    for s in p["subs"]:
-        k = known.get((need[no]["cc"], who(s)), {})
-        if not s.get("of") and not s.get("mng") and all(who(s)) and len(k) == 1: s["of"] = next(iter(k.values()))
-cnt = lambda k: sum(len(p[k]) for p in parsed.values())
-print(f"\r본문 {len(parsed)}건을 읽음: 특별관계자 {cnt('people')}줄, 계약 {cnt('contracts')}줄, 차입 {cnt('loans')}줄, 대표·최대주주 표 {cnt('subs')}개")
-if odd:
-    print(f"양식이 달라 일부만 읽은 보고서 {len(odd)}건. 원문에서 직접 확인하세요:")
-    for no in odd[:15]: print(f"  {targets[need[no]['cc']][0]} {need[no]['flr_nm']} https://dart.fss.or.kr/dsaf001/main.do?rcpNo={no}")
-
 def parse_change(x):                    # 거래소 '최대주주 변경' 공시
     rows_ = [[text(b) for _, _, b in CELL.findall(tr)] for tr in re.findall(r"<TR\b[^>]*>(.*?)</TR\s*>", x, re.S | re.I)]
     cells = [c for r in rows_ for c in r]
@@ -548,26 +501,116 @@ def parse_issue(x, title):
     d["off"] = 1 if d["seen"] and "정정" in title and d["total"] is None and not d["inv"] else 0       # 금액과 대상자가 모두 지워짐 = 철회·취소
     d["ask"] = 1 if not d["off"] and re.search(r"철회|발행취소|결정취소|미발행|불발행", why) else 0
     return d
-issues, odd2 = {}, []
-for no, x in docs.items():
-    if not ISSUE.search(re.sub(r"\s", "", need[no]["report_nm"])): continue
-    try: issues[no] = parse_issue(x, need[no]["report_nm"])
-    except Exception: odd2.append(no)
-print(f"발행 결정 공시 {len(issues)}건을 읽음: 인수자가 적힌 것 {sum(1 for d in issues.values() if d['inv'])}건" + (f", 읽지 못한 것 {len(odd2)}건" if odd2 else ""))
-
-moves = {}
-for no, x in docs.items():
-    if "최대주주" in need[no]["report_nm"]:
+# ---- 본문 한 건을 읽어 필요한 내용만 남김 (원문은 파일로 저장돼 있으므로 메모리에 쌓지 않음) ----
+parsed, odd, issues, odd2, moves, nofile, have_doc = {}, [], {}, [], {}, [], set()
+def digest(no, x):
+    have_doc.add(no); title = need[no]["report_nm"]
+    if not x: nofile.append(no); return
+    if "대량보유" in title:
+        try:
+            p = parse(x)
+            if not p["name"] or p["rate"] is None: odd.append(no)
+            parsed[no] = p
+        except Exception: odd.append(no)
+    if ISSUE.search(re.sub(r"\s", "", title)):
+        try: issues[no] = parse_issue(x, title)
+        except Exception: odd2.append(no)
+    if "최대주주" in title:
         c = parse_change(x)
         if c: moves[no] = c
-        else: print(f"  최대주주변경 공시를 읽지 못함(확인 필요): {targets[need[no]['cc']][0]} https://dart.fss.or.kr/dsaf001/main.do?rcpNo={no}")
+
+need = {}
+for cc, d in info.items():
+    for r in d["list"] + d.get("b", []):
+        if r["rcept_dt"] >= (since2 if "최대주주" in r["report_nm"] else since) and "철" not in (r.get("rm") or ""):   # 철회된 보고서 제외
+            need[r["rcept_no"]] = {**r, "cc": cc}
+SAVED = SAVE + "/받은자료"
+def retry(f, ok, n=5):                  # 드라이브가 파일 목록이나 내용을 늦게 내줄 때가 있어 잠시 쉬었다 다시 읽음
+    for k in range(n):
+        try: v = f()
+        except OSError: v = None
+        if ok(v): return v
+        time.sleep(2 * (k + 1))
+    return v
+stored = retry(lambda: os.listdir(SAVED), lambda v: v and any(x.startswith("본문_") for x in v), 5 if os.path.exists(f"{SAVED}/회사목록.zip") else 1) or []
+index = load(f"{SAVED}/파일목록.json.gz") or []      # 목록이 안 읽혀도 이름으로 바로 열 수 있게 따로 적어 둠
+index = sorted({x for x in stored if x.startswith("본문_") and x.endswith(".json.gz")} | set(index))
+unread = []
+for k, name in enumerate(index, 1):
+    part = retry(lambda: load(f"{SAVED}/{name}"), lambda v: v is not None, 3)
+    if part is None: unread.append(name)
+    else:
+        for k_, v in part.items():
+            if k_ in need and k_ not in have_doc: digest(k_, v)
+    if k % 10 == 0: print(f"\r  저장된 파일 여는 중 {k}/{len(index)}", end="")
+print(f"\n저장된 본문 파일 {len(index)}개" + (f", 이 가운데 {len(unread)}개는 읽지 못함" if unread else ""))
+if len(unread) > 5:
+    raise RuntimeError("드라이브에 저장된 파일을 읽지 못했습니다. 처음부터 다시 받지 않도록 멈췄습니다. 런타임 → 런타임 연결 해제 및 삭제 후 다시 모두 실행을 누르세요.")
+todo = [n for n in sorted(need, reverse=True) if n not in have_doc]
+
+def one(no):
+    try:
+        x = document(no); time.sleep(0.2); return no, x, None
+    except Stop as err: return no, None, str(err)
+    except Exception: return no, None, None
+def gather(nos, go=lambda: True):       # 40건마다 저장. 멈춰야 하면 그 까닭을 돌려줌
+    for i in range(0, len(nos), 40):
+        if not go(): return "오늘 몫을 다 받음"
+        part, stop = {}, None
+        for no, x, err in pool.map(one, nos[i:i+40]):
+            if x is not None: part[no] = x
+            stop = stop or err
+        if part:
+            name = f"본문_{time.time_ns()}.json.gz"
+            save(f"{SAVED}/{name}", part); index.append(name)
+            save(f"{SAVED}/파일목록.json.gz", index)
+            for no, x in part.items(): digest(no, x)
+        save(use_file, used)
+        if stop: return stop
+fresh = extra - ready
+with ThreadPoolExecutor(4) as pool:
+    stop = gather([n for n in todo if need[n]["cc"] not in fresh])                 # 이미 화면에 있는 회사 먼저
+    if stop: raise RuntimeError(stop)
+    for cc in [c for c in targets if c in fresh and c in info]:                    # 새 회사는 한 곳씩 끝까지
+        if halt: break
+        halt = gather([n for n in todo if need[n]["cc"] == cc], room) or ""
+save(f"{SAVED}/파일목록.json.gz", index)
+lack = {need[n]["cc"] for n in need if n not in have_doc}
+ready |= {cc for cc in fresh if cc in info and cc not in lack}
+save(ready_file, sorted(targets[cc][1] for cc in ready))
+save(use_file, used)
+wait = extra - ready                    # 아직 다 못 받은 새 회사는 이번 화면에서 뺌 (받은 자료는 남아 있어 다음에 이어받음)
+for cc in wait: info.pop(cc, None); targets.pop(cc)
+need = {n: r for n, r in need.items() if r["cc"] in targets}
+parsed, issues, moves = ({n: v for n, v in d.items() if n in need} for d in (parsed, issues, moves))
+odd, odd2, nofile = ([n for n in d if n in need] for d in (odd, odd2, nofile))
+miss = [n for n in need if n not in have_doc]
+
+# 어느 법인의 대표·최대주주인지 못 정한 표: 같은 회사의 다른 보고서에서 대표와 최대주주가 똑같은 법인이 하나뿐이면 그 법인으로
+who = lambda s: (tuple(sorted(norm(n) for n in names(s["rep"]))), tuple(sorted(norm(corp_name(n)) for n in names(s["top"]))))
+known = {}
+for no, p in parsed.items():
+    for s in p["subs"]:
+        if s.get("of") and all(who(s)): known.setdefault((need[no]["cc"], who(s)), {})[norm(corp_name(s["of"]))] = s["of"]
+for no, p in parsed.items():
+    for s in p["subs"]:
+        k = known.get((need[no]["cc"], who(s)), {})
+        if not s.get("of") and not s.get("mng") and all(who(s)) and len(k) == 1: s["of"] = next(iter(k.values()))
+cnt = lambda k: sum(len(p[k]) for p in parsed.values())
+print(f"\r본문 {len(parsed)}건을 읽음: 특별관계자 {cnt('people')}줄, 계약 {cnt('contracts')}줄, 차입 {cnt('loans')}줄, 대표·최대주주 표 {cnt('subs')}개")
+if odd:
+    print(f"양식이 달라 일부만 읽은 보고서 {len(odd)}건. 원문에서 직접 확인하세요:")
+    for no in odd[:15]: print(f"  {targets[need[no]['cc']][0]} {need[no]['flr_nm']} https://dart.fss.or.kr/dsaf001/main.do?rcpNo={no}")
+
+print(f"발행 결정 공시 {len(issues)}건을 읽음: 인수자가 적힌 것 {sum(1 for d in issues.values() if d['inv'])}건" + (f", 읽지 못한 것 {len(odd2)}건" if odd2 else ""))
+
 print(f"최대주주변경 공시 {len(moves)}건을 읽음")
 
 #@title 4. 정리하고 화면·엑셀 만들기
 import os, copy
 order = {p[2]: i for i, p in enumerate(PERIODS)}
 def table(data):
-    df = pd.DataFrame(data).fillna("")
+    df = pd.DataFrame(data).astype(object).fillna("")
     if len(df):
         df = df[~df["이름"].astype(str).str.strip().isin(["", "-", "계", "합계", "소계"])].astype(str).drop_duplicates()
     return df
@@ -1229,7 +1272,7 @@ with open(html_file, "w", encoding="utf-8") as f:
     f.write(PAGE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")))
 bad = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 with pd.ExcelWriter(xlsx_file) as w:
-    for title, df in [("최대주주판정", pd.DataFrame(verdict).fillna("").astype(str)), ("본문인물", pd.DataFrame(found).drop_duplicates()), ("임원", execs), ("최대주주", holders), ("최대주주변동", changes), ("5%보고", bigs), ("CB·증자 인수자", pd.DataFrame(cb_rows)), ("타법인출자", invs)]:
+    for title, df in [("최대주주판정", pd.DataFrame(verdict).astype(object).fillna("").astype(str)), ("본문인물", pd.DataFrame(found).drop_duplicates()), ("임원", execs), ("최대주주", holders), ("최대주주변동", changes), ("5%보고", bigs), ("CB·증자 인수자", pd.DataFrame(cb_rows)), ("타법인출자", invs)]:
         df.apply(lambda c: c.map(lambda v: bad.sub("", str(v)))).to_excel(w, sheet_name=title, index=False)
 import shutil
 for f in (html_file, xlsx_file): shutil.copy(f, SAVE)
@@ -1254,6 +1297,8 @@ lock = open("lock.html", encoding="utf-8").read()
 os.makedirs("site", exist_ok=True)
 with open("site/index.html", "w", encoding="utf-8") as f:
     f.write(lock.replace("__SALT__", b64(salt)).replace("__IV__", b64(iv)).replace("__BODY__", b64(AESGCM(key).encrypt(iv, packed, None))))
-say(f"완료: 회사 {len(info)}곳, 5% 보고 {len(good)}건, 인물 {len(people)}명, 새로 받은 본문 {len(todo)}건, 못 받은 본문 {len(miss)}건")
+if extra: say(f"새로 더한 회사 {len(extra)}곳 중 화면에 들어간 곳 {len(ready)}곳, 아직 받는 중 {len(wait)}곳" + (" (다음 실행 때 이어받습니다)" if wait else ""))
+say(f"오늘 DART 조회 {used['n']}번")
+say(f"완료: 회사 {len(info)}곳, 5% 보고 {len(good)}건, 인물 {len(people)}명, 새로 받은 본문 {len(todo) - len([n for n in todo if n not in have_doc])}건, 못 받은 본문 {len(miss)}건")
 say(f"발행 결정 공시 {len(issues)}건 중 인수자 표가 있는 것 {sum(1 for d in issues.values() if d['inv'])}건, 읽지 못한 것 {len(odd2)}건, 화면에 넣은 것 {len(issue)}건, 철회로 뺀 것 {lost}건")
 
