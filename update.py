@@ -129,13 +129,14 @@ last = today.year - 1 if today.month >= 4 else today.year - 2
 PERIODS = [(y, "11011", f"{y} 사업보고서") for y in range(last - 2, last + 1)]
 PERIODS += [(last + 1, "11012", f"{last+1} 반기보고서"), (last + 1, "11014", f"{last+1} 3분기보고서")]
 YEARS = 1 if 시험실행 else 10
-since = (today - datetime.timedelta(days=round(365.25 * YEARS))).strftime("%Y%m%d")
+since = min("20161224", (today - datetime.timedelta(days=round(365.25 * YEARS))).strftime("%Y%m%d")) if not 시험실행 else (today - datetime.timedelta(days=365)).strftime("%Y%m%d")   # 날짜를 못박아 둠: 해가 지나도 받아둔 공시가 빠지지 않게
+OLD_FROM = "20060101"                   # 옛 공시는 여기부터 since 전날까지. 2005년 이전은 출생연월이 없어 같은 사람인지 확인할 수 없으므로 받지 않음
 since2 = (today - datetime.timedelta(days=730)).strftime("%Y%m%d")
 
-def filings(cc, ty, bgn):               # 공시 목록 (정정공시 포함). ty가 None이면 모든 종류
+def filings(cc, ty, bgn, end=None):               # 공시 목록 (정정공시 포함). ty가 None이면 모든 종류
     out, page = [], 1
     while True:
-        d = call("list.json", corp_code=cc, pblntf_ty=ty, bgn_de=bgn, end_de=today.strftime("%Y%m%d"), last_reprt_at="N", page_no=page, page_count=100)
+        d = call("list.json", corp_code=cc, pblntf_ty=ty, bgn_de=bgn, end_de=end or today.strftime("%Y%m%d"), last_reprt_at="N", page_no=page, page_count=100)
         out += d["list"]
         if page >= int(d.get("total_page") or 1): return out
         page += 1
@@ -188,6 +189,24 @@ for i, (cc, (name, code)) in enumerate(sorted(targets.items(), key=lambda t: t[0
         failed.append(name)
 if failed:
     print("\n  이번에 새로 받지 못한 회사(다시 실행하면 재시도):", ", ".join(failed))
+
+# ---- 옛 공시 목록 (한 번만 받음). 새로 더한 회사가 모두 들어온 뒤에 시작 ----
+old_docs = {}                           # 접수번호 -> 공시. 회사별로 본문을 다 받은 뒤에만 화면에 씀
+def old_list(cc, code):
+    path = f"{SAVED_}/옛목록_{code}.json.gz"; d = load(path)
+    if d is not None: return d
+    if halt or extra - ready or not room(): return None
+    d = [r for r in filings(cc, "D", OLD_FROM, since) if "대량보유" in r["report_nm"] and r.get("corp_code") == cc]
+    d += [r for ty in "BI" for r in filings(cc, ty, OLD_FROM, since if ty == "B" else min(since, "20090204"))          # 2009년 2월 전에는 발행 결정이 거래소 공시로 올라옴
+          if ISSUE.search(re.sub(r"\s", "", r["report_nm"])) and "자회사" not in r["report_nm"]]
+    d = [r for r in d if OLD_FROM <= r["rcept_dt"] < since]; save(path, d); return d
+SAVED_ = SAVE + "/받은자료"
+for cc in [c for c in targets if c in info and c not in helper]:
+    try: d = old_list(cc, targets[cc][1])
+    except Stop as err: halt = str(err); d = None
+    except RuntimeError: d = None
+    for r in d or []:
+        if "철" not in (r.get("rm") or ""): old_docs[r["rcept_no"]] = {**r, "cc": cc}
 
 # ---- 보고서 본문 ----
 def scrub(x):                           # 실무 담당자(업무상 연락처) 칸은 저장하기 전에 지움
@@ -526,6 +545,7 @@ for cc, d in info.items():
     for r in d["list"] + d.get("b", []):
         if r["rcept_dt"] >= (since2 if "최대주주" in r["report_nm"] else since) and "철" not in (r.get("rm") or ""):   # 철회된 보고서 제외
             need[r["rcept_no"]] = {**r, "cc": cc}
+recent = set(need); need.update({n: r for n, r in old_docs.items() if n not in need})
 SAVED = SAVE + "/받은자료"
 def retry(f, ok, n=5):                  # 드라이브가 파일 목록이나 내용을 늦게 내줄 때가 있어 잠시 쉬었다 다시 읽음
     for k in range(n):
@@ -571,13 +591,22 @@ def gather(nos, go=lambda: True):       # 40건마다 저장. 멈춰야 하면 �
         if stop: return stop
 fresh = extra - ready
 with ThreadPoolExecutor(4) as pool:
-    stop = gather([n for n in todo if need[n]["cc"] not in fresh])                 # 이미 화면에 있는 회사 먼저
+    stop = gather([n for n in todo if n in recent and need[n]["cc"] not in fresh])                 # 이미 화면에 있는 회사 먼저
     if stop: raise RuntimeError(stop)
     for cc in [c for c in targets if c in fresh and c in info]:                    # 새 회사는 한 곳씩 끝까지
         if halt: break
-        halt = gather([n for n in todo if need[n]["cc"] == cc], room) or ""
+        halt = gather([n for n in todo if n in recent and need[n]["cc"] == cc], room) or ""
+    by_old = {}
+    for n in todo:
+        if n not in recent: by_old.setdefault(need[n]["cc"], []).append(n)
+    for cc in targets:                                                             # 옛 공시는 맨 나중에, 한 곳씩 끝까지
+        if halt: break
+        if cc in by_old: halt = gather(by_old[cc], room) or ""
 save(f"{SAVED}/파일목록.json.gz", index)
-lack = {need[n]["cc"] for n in need if n not in have_doc}
+lack = {need[n]["cc"] for n in recent if n not in have_doc}
+lack_old = {r["cc"] for n, r in old_docs.items() if n not in have_doc}               # 옛 공시를 다 못 받은 회사는 옛 공시를 아직 쓰지 않음
+need = {n: r for n, r in need.items() if n in recent or r["cc"] not in lack_old}
+old_ok = {cc for cc in targets if cc in info and cc not in helper and cc not in lack_old and os.path.exists(f"{SAVED}/옛목록_{targets[cc][1]}.json.gz")}
 ready |= {cc for cc in fresh if cc in info and cc not in lack}
 save(ready_file, sorted(targets[cc][1] for cc in ready))
 save(use_file, used)
@@ -1160,7 +1189,7 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 <div class="leg" id="leg"></div><div class="zoom"><button id="zo" aria-label="축소">−</button><button id="zi" aria-label="확대">＋</button><button id="fit">맞춤</button></div></div><aside id="side"></aside></main>
 <main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 이름만 같으면 따로 두고 ‘동일인 확인 필요’로 표시했습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
 <main id="ov" hidden><div><div class="ob"><div class="seg" id="os"><button data-k="p" aria-pressed="true">확인된 인물</button><button data-k="n" aria-pressed="false">이름만 같은 인물</button><button data-k="c" aria-pressed="false">조합·법인</button><button data-k="b" aria-pressed="false">CB·증자 인수자</button><button data-k="m" aria-pressed="false">담보권자·전주</button></div>
-<select id="oy" aria-label="기간"><option value="0">최근 10년</option><option value="3">최근 3년</option><option value="1">최근 1년</option></select><label id="ofl"><input type="checkbox" id="of" checked> 금융사 관련 기록 빼기</label></div><p class="m" id="on"></p><div id="ovl"></div></div></main>
+<select id="oy" aria-label="기간"><option value="0">전체 기간</option><option value="10" selected>최근 10년</option><option value="3">최근 3년</option><option value="1">최근 1년</option></select><label id="ofl"><input type="checkbox" id="of" checked> 금융사 관련 기록 빼기</label></div><p class="m" id="on"></p><div id="ovl"></div></div></main>
 <script id="d" type="application/json">__DATA__</script>
 <script>
 const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getElementById(i);
@@ -1337,6 +1366,7 @@ os.makedirs("site", exist_ok=True)
 with open("site/index.html", "w", encoding="utf-8") as f:
     f.write(lock.replace("__SALT__", b64(salt)).replace("__IV__", b64(iv)).replace("__BODY__", b64(AESGCM(key).encrypt(iv, packed, None))))
 if extra: say(f"새로 더한 회사 {len(extra)}곳 중 화면에 들어간 곳 {len(ready)}곳, 아직 받는 중 {len(wait)}곳" + (" (다음 실행 때 이어받습니다)" if wait else ""))
+say(f"2006년까지 넓힌 회사 {len(old_ok)}곳" + ("" if extra <= ready else " (새 회사를 모두 받은 뒤 시작)") + f", 옛 공시 {sum(1 for n in need if n not in recent)}건")
 say(f"오늘 DART 조회 {used['n']}번")
 say(f"완료: 회사 {len(info)}곳, 5% 보고 {len(good)}건, 인물 {len(people)}명, 새로 받은 본문 {len(todo) - len([n for n in todo if n not in have_doc])}건, 못 받은 본문 {len(miss)}건")
 say(f"발행 결정 공시 {len(issues)}건 중 인수자 표가 있는 것 {sum(1 for d in issues.values() if d['inv'])}건, 읽지 못한 것 {len(odd2)}건, 화면에 넣은 것 {len(issue)}건, 철회로 뺀 것 {lost}건")
