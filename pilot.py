@@ -1,5 +1,6 @@
 # 점검: 받아둔 자료로 화면 자료를 다시 만들어 이상한 곳이 있는지 숫자만 남김. 회사는 이름 대신 목록 순번(#)으로 적음. 새 자료는 받지 않음
 import hashlib, os
+if os.environ.get("ONLY") == "key": raise SystemExit
 # 시가총액: 공공데이터포털(금융위원회 주식시세정보)에서 가장 최근 거래일의 전 종목을 받아 스몰캡이 몇 곳인지 셈. 숫자만 남김
 def market():
     import requests, datetime, time, urllib.parse

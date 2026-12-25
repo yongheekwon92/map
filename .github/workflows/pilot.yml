@@ -2,7 +2,7 @@ name: 점검
 on:
   workflow_dispatch: { inputs: { only: { default: "" } } }
   push: { branches: [main], paths: [pilot.py, .github/workflows/pilot.yml] }
-permissions: { contents: read }
+permissions: { contents: write }
 jobs:
   pilot:
     runs-on: ubuntu-latest
@@ -17,6 +17,14 @@ jobs:
       ONE: "6df95bd00863"
     steps:
       - uses: actions/checkout@v4
+      - name: 목록 잠금용 열쇠 만들기 (열쇠는 PAGE_PASSWORD로 잠가 둠)
+        if: inputs.only == 'key'
+        run: |
+          [ -f list_key.enc ] && exit 0
+          openssl req -x509 -newkey rsa:3072 -nodes -keyout k.pem -out list_pub.pem -days 7300 -subj /CN=list 2>/dev/null
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PAGE_PASSWORD -in k.pem -out list_key.enc; rm k.pem
+          git config user.name "auto-update"; git config user.email "actions@users.noreply.github.com"
+          git add list_pub.pem list_key.enc && git commit -qm "목록 잠금용 열쇠 [skip ci]" && git pull -q --rebase && git push -q
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q requests pandas openpyxl cryptography
