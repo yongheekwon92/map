@@ -449,7 +449,25 @@ def parse_change(x):                    # 거래소 '최대주주 변경' 공시
     d = dict(a=after(WHO, A, 4) if A is not None else "", b=after(WHO, B_, 4), p=num(after(r"^소유비율\(%\)$", B_, 12)), date=day(after(r"^\d+\.변경일자$", B_)), why=after(r"^\d+\.변경사유$", B_), rows=[])
     for r in rows_:
         if len(r) >= 6 and re.search(r"최대주주|특수관계|특별관계", r[1]) and num(r[5]) is not None:
-            d["rows"].append((r[0], r[1], num(r[5])))
+            d["rows"].append((r[0], r[1], num(r[5]), num(r[4])))
+    # 세부표 검산: 본표의 주식 수와 비율로 구한 발행주식 총수와 맞지 않는 줄(오타, 증자 전 비율을 그대로 적은 줄)은 주식 수로 다시 계산
+    old_n, old_p = (num(after(r"^소유주식수\(주\)$", A, 8)), num(after(r"^소유비율\(%\)$", A, 12))) if A is not None else (None, None)
+    cnt = num(after(r"^소유주식수\(주\)$", B_, 8))
+    if cnt and d["p"] and old_n and old_p:
+        N, N0 = cnt / d["p"] * 100, old_n / old_p * 100
+        imp = [q / p * 100 if p and q else None for _, _, p, q in d["rows"]]
+        near = lambda x, y, tol: abs(x / y - 1) <= tol
+        if N0 * .2 < N < N0 * 5:
+            for k, (n, rel, p, q) in enumerate(d["rows"]):
+                if not imp[k] or abs(q / N * 100 - p) <= .5 or q / N > 1: continue
+                stale_ = near(imp[k], N0, .01) and N > N0 * 1.005          # 증자 전 주식 수로 계산한 비율
+                alone = not near(imp[k], N0, .01) and not any(j != k and v and near(v, imp[k], .02) for j, v in enumerate(imp))
+                if stale_ or alone: d["rows"][k] = (n, rel, round(q / N * 100, 2), q)
+    # 세부표에서 끝 글자가 잘린 이름은 본표 이름으로
+    for k, (n, rel, p, q) in enumerate(d["rows"]):
+        full = next(iter(names(d["a"] if "변경전" in rel.replace(" ", "") else d["b"])), "")
+        x, y = norm(corp_name(n)), norm(corp_name(full))
+        if len(x) >= 4 and x != y and y.startswith(x) and len(y) - len(x) <= 2: d["rows"][k] = (full, rel, p, q)
     return d if d["b"] and d["date"] and not re.search(r"관계$|^구분|^변경|^최대주주", clean(d["b"])) else None
 
 # ---- 전환사채·신주인수권부사채·교환사채·제3자배정 유상증자의 인수자 ----
@@ -612,6 +630,8 @@ save(ready_file, sorted(targets[cc][1] for cc in ready))
 save(use_file, used)
 wait = extra - ready                    # 아직 다 못 받은 새 회사는 이번 화면에서 뺌 (받은 자료는 남아 있어 다음에 이어받음)
 for cc in wait: info.pop(cc, None); targets.pop(cc)
+gone_co = [cc for cc in targets if cc in info and cc not in helper and not info[cc]["hold"] and not info[cc]["exec"] and not any(r["rcept_dt"] >= since2 for r in info[cc]["list"])]     # 3년 치 정기보고서도 최근 2년 지분 공시도 없음: 합병·상장폐지된 옛 종목코드
+for cc in gone_co: info.pop(cc); targets.pop(cc)
 need = {n: r for n, r in need.items() if r["cc"] in targets}
 parsed, issues, moves = ({n: v for n, v in d.items() if n in need} for d in (parsed, issues, moves))
 odd, odd2, nofile = ([n for n in d if n in need] for d in (odd, odd2, nofile))
@@ -851,6 +871,7 @@ def node(raw, company="", relate="", b=""):
     kind = "listed" if k in listed_by else "fund" if re.search(r"조합|펀드|사모|신탁|제\s*\d+\s*호", n) else "corp"
     nodes.setdefault(k, dict(id=k, n=n, k=kind, code=listed_by.get(k, ""))); return k
 SKIP = re.compile(r"^(기타|자기주식|소액주주|.*(합계|소계|총계)|계|-)$")
+TOPREL = re.compile(r"(?:현\)?\s*)?(?:최대주주|최다출자자|본인|최대주주\s*\(?본인\)?|본인\s*\(?최대주주\)?)")
 def latest(df):                         # 회사별로 자료가 있는 가장 최근 보고서만
     recs = df.to_dict("records"); top = {}
     for r in recs: top[r["회사"]] = max(top.get(r["회사"], -1), order[r["보고서"]])
@@ -868,7 +889,7 @@ for cc, (co, code) in targets.items():
 for cc, (co, code) in targets.items():
     t = norm(co); hold, group, top, why, base = {}, set(), None, "", ""
     # (1) 가장 최근 정기보고서
-    main = []
+    main, pref = [], None
     for r in snap.get(co, []):
         p = num(r["기말지분율"]); base = max(base, basis(r))
         if SKIP.match(clean(r["이름"])) or re.search(r"우선|없는|종류주", r["주식종류"]) or p == 0: continue
@@ -876,7 +897,12 @@ for cc, (co, code) in targets.items():
         if i in hold: hold[i]["p"] = round((hold[i]["p"] or 0) + (p or 0), 2)
         else: hold[i] = dict(p=p, d=rel, w=r["보고서"], r=r["접수번호"], dt="")
         group.add(i)
-        if re.fullmatch(r"(?:현\)?\s*)?(?:최대주주|최다출자자|본인|최대주주\s*\(?본인\)?|본인\s*\(?최대주주\)?)", rel): main.append(i)
+        if TOPREL.fullmatch(rel): main.append(i)
+    if not main:                        # 최대주주가 우선주만 가진 회사: 비율은 보통주와 견줄 수 없어 비워 두고 '우선주'로 표시
+        r = max((r for r in snap.get(co, []) if TOPREL.fullmatch(clean(r["관계"])) and "우선" in r["주식종류"] and (num(r["기말주식수"]) or 0) > 0), key=lambda r: num(r["기말주식수"]), default=None)
+        if r:
+            pref = node(r["이름"], co, clean(r["관계"]))
+            hold.setdefault(pref, dict(p=None, d=f"최대주주, 우선주 {num(r['기말주식수']):,.0f}주", w=r["보고서"], r=r["접수번호"], dt="")); main.append(pref); group.add(pref)
     for h in hold.values(): h["dt"] = base
     pick = lambda ids: max(ids, key=lambda i: hold[i]["p"] or 0, default=None)
     top = pick(main) or pick(hold)
@@ -889,9 +915,9 @@ for cc, (co, code) in targets.items():
     for dt in sorted(chg):
         no, c = chg[dt]
         if dt <= base or not names(c["b"]): continue
-        first = names(c["b"])[0]; rel_of = {norm(corp_name(n)): (rel, p) for n, rel, p in c["rows"]}
+        first = names(c["b"])[0]; rel_of = {norm(corp_name(n)): (rel, p) for n, rel, p, _ in c["rows"]}
         w = "최대주주변경 공시 " + ymd(need[no]["rcept_dt"]); new = set()
-        for n, rel, p in c["rows"]:
+        for n, rel, p, _ in c["rows"]:
             i = node(n, co, rel)
             if p: hold[i] = dict(p=p, d=rel.replace("변경후 ", ""), w=w, r=no, dt=dt)
             else: hold.pop(i, None); gone.add((i, t))
@@ -917,10 +943,12 @@ for cc, (co, code) in targets.items():
             part_ = [i for i in part_ if i != boss and ids.get(i)]
             if part_: ids[boss] = round(sum(ids.pop(i) for i in dict.fromkeys(part_)), 2)
         r["ids"] = ids; r["votes"] = round(sum(ids.values()), 2); r["cnt"] = sum(num(q.get("votes")) or 0 for q in p["hold"])
+        ended = re.search(r"연명\s*보고.{0,6}(?:종료|해소)|대표\s*보고자.{0,4}변경", r["why"])     # 연명보고를 끝내며 다른 사람 몫까지 0으로 적은 것은 판 것이 아님
         for i, v in ids.items():
+            if v == 0 and i in hold and ((ended and i != boss) or (i == pref and hold[i]["p"] is None)): continue
             if i in hold:
                 h = hold[i]
-                if dt > h["dt"]:
+                if dt > h["dt"] or (dt == h["dt"] and v > 0 and h["p"] == 0 and i == boss):
                     if abs((h["p"] or 0) - v) >= .01:
                         was = next((e[1] for e in ex if e[0] == nodes[i]["n"]), h["p"])     # 정기보고서 때 비율
                         ex = [e for e in ex if e[0] != nodes[i]["n"]] + [[nodes[i]["n"], was, v, r["date"], r["no"]]]
@@ -944,7 +972,8 @@ for cc, (co, code) in targets.items():
                 hold[i] = dict(p=v, d="최대주주의 특별관계자", w="5% 보고 " + r["date"], r=r["no"], dt=dt); group.add(i)
         if r["rate"] is not None and r["rate"] - r["votes"] >= .01: side = dict(all=r["rate"], ad=r["date"], an=r["no"])
     # (5) 앞뒤가 안 맞는 옛 숫자 빼기. 최대주주는 가장 많이 가진 사람이므로, 그 기준일보다 앞선 숫자가 최대주주 측보다 크면 그 뒤에 줄어든 것
-    old_, sure = [], bool(top) and "추정" not in why
+    only = bool(top) and top == pref and hold[top]["p"] is None      # 최대주주가 우선주만 가짐
+    old_, sure = [], bool(top) and "추정" not in why and not only
     part = lambda: round(sum(hold[i]["p"] or 0 for i in group if i in hold), 2)
     def stale(i, v, w, no, dt): old_.append([nodes[i]["n"], v, dt, no]); gone.add((i, t))
     if sure:
@@ -953,7 +982,7 @@ for cc, (co, code) in targets.items():
             if (h["p"] or 0) > (hold[top]["p"] or 0 if i in group else part()): stale(i, h["p"], h["w"], h["r"], h["dt"]); hold.pop(i); group.discard(i)
     for i, h in hold.items():
         if h["p"] == 0: gone.add((i, t))
-        else: edge(i, t, h["p"], "h", h["d"], h["w"], h["r"], dt=h["dt"], **({"g": 1} if i == top else {"m": 1} if i in group and top in group else {}))
+        else: edge(i, t, h["p"], "h", h["d"], h["w"], h["r"], dt=h["dt"], **({"g": 1} if i == top else {"m": 1} if i in group and top in group else {}), **({"pref": 1} if i == pref and h["p"] is None else {}))
     total = round(sum(hold[i]["p"] or 0 for i in group if i in hold), 2) if group else None
     chk = [["새 최대주주", hold[top]["p"] if top else None, note]] if note else []
     now = max((r for r in good if r["cc"] == cc and r["p"] and r["p"]["shares"]), key=lambda r: (r["date"], r["no"]), default=None)     # 가장 최근에 적힌 발행주식 수
@@ -981,7 +1010,7 @@ for cc, (co, code) in targets.items():
                     if was * 1.0005 < new <= was * 1.3: x["rc"] = v; v = round(r["cnt"] / new * 100, 2)      # 크게 늘면 무상증자·분할일 수 있어 그대로 둠
                     if x.get("rc") == v: x.pop("rc")
             edge(i, t, v, "5", "5% 보고(특별관계자 합산)", "보고일 " + r["date"], r["no"], dt=r["date"], **x)
-        if top and i != top and top not in r.get("ids", {}) and i not in group and r["rate"] > (total or 0):
+        if top and not only and i != top and top not in r.get("ids", {}) and i not in group and r["rate"] > (total or 0):
             chk.append([nodes[i]["n"], r["rate"], r["date"] + (f", 의결권 있는 주식만 {r['votes']:g}%" if "votes" in r else "")])
     # 주주 지분을 모두 더해 100%가 넘으면 누군가는 이미 판 것: 같은 주식으로 보이는 앞선 신고, 그다음 가장 오래된 신고부터 뺌
     es = [e for (a, b), e in edges.items() if b == t and e["k"] in "5h" and not e.get("g") and not e.get("m") and not e.get("pot")]
@@ -989,7 +1018,7 @@ for cc, (co, code) in targets.items():
         twin = [e for e in es if (e["p"] or 0) >= 5 and any(o is not e and abs((o["p"] or 0) - e["p"]) <= .02 and (o["dt"], o["r"]) > (e["dt"], e["r"]) for o in es)]
         e = min(twin or es, key=lambda e: (e["dt"], -(e["p"] or 0))); es.remove(e); del edges[(e["s"], t)]; stale(e["s"], e["p"], e["w"], e["r"], e["dt"])
     for e in es:                        # 그래도 최대주주 측보다 큰 주주가 남으면 확인할 곳에 올림
-        if top and (e["p"] or 0) > (total or 0) and not any(c[0] == nodes[e["s"]]["n"] for c in chk): chk.append([nodes[e["s"]]["n"], e["p"], e["dt"]])
+        if top and not only and (e["p"] or 0) > (total or 0) and not any(c[0] == nodes[e["s"]]["n"] for c in chk): chk.append([nodes[e["s"]]["n"], e["p"], e["dt"]])
     old_ = sorted({(o[0], o[1]): o for o in old_}.values(), key=lambda o: o[2], reverse=True)
     ex = [e for e in ex if abs((e[1] or 0) - e[2]) >= .01]
     meta[t] = {k: v for k, v in dict(co=co, shared=[], sum=total, side=side, chk=sorted(chk, key=lambda c: -(c[1] or 0)), ex=ex, old=old_).items() if v or k in ("co", "shared", "sum")}
@@ -1221,7 +1250,7 @@ const D=JSON.parse(document.getElementById('d').textContent),$=i=>document.getEl
 const E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),Q=s=>String(s).replace(/\s/g,'').toUpperCase();
 const L=r=>/^\d{14}$/.test(r)?` <a target="_blank" rel="noopener" href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${r}">원문</a>`:'';
 const X=e=>L(e.r)+(e.x?` <a target="_blank" rel="noopener" href="${E(e.x)}">${/kind\.krx\.co\.kr/.test(e.x)?'공시(KIND)':'보도·웹 자료'}</a>${/kind\.krx\.co\.kr/.test(e.x)?'':' (공시 미확인)'}`:'')+(e.ref?`<br>참고: ${P(e.ref[0])}, ${E(e.ref[1])} <a target="_blank" rel="noopener" href="${E(e.ref[2])}">보도·웹 자료</a>`:'');
-const PE=e=>(e.pot?'전환 시 ':'')+(e.est||e.rc?'약 ':'')+(e.est?(+e.p.toFixed(1))+'%':P(e.p));
+const PE=e=>e.pref?'우선주':(e.pot?'전환 시 ':'')+(e.est||e.rc?'약 ':'')+(e.est?(+e.p.toFixed(1))+'%':P(e.p));
 const J=a=>[...new Set(a)].filter(x=>x&&x!=='-').map(x=>E(x).replaceAll(' · ',', ')).join(', '),P=p=>p==null?'미기재':(+p.toFixed(2))+'%';
 const G=new Map(D.nodes.map(n=>[n.id,{...n,i:[],o:[]}]));D.edges.forEach(e=>{G.get(e.s).o.push(e);G.get(e.t).i.push(e)});
 const big=(a,b)=>(b.g?1:0)-(a.g?1:0)||(b.m?1:0)-(a.m?1:0)||(b.p??-1)-(a.p??-1),big2=(a,b)=>(b.p??-1)-(a.p??-1);G.forEach(n=>{n.i.sort(big);n.o.sort(big2)});
@@ -1391,7 +1420,7 @@ lock = open("lock.html", encoding="utf-8").read()
 os.makedirs("site", exist_ok=True)
 with open("site/index.html", "w", encoding="utf-8") as f:
     f.write(lock.replace("__SALT__", b64(salt)).replace("__IV__", b64(iv)).replace("__BODY__", b64(AESGCM(key).encrypt(iv, packed, None))))
-if extra: say(f"새로 더한 회사 {len(extra)}곳 중 화면에 들어간 곳 {len(ready)}곳, 아직 받는 중 {len(wait)}곳" + (" (다음 실행 때 이어받습니다)" if wait else ""))
+if extra: say(f"새로 더한 회사 {len(extra)}곳 중 화면에 들어간 곳 {len(ready)}곳, 아직 받는 중 {len(wait)}곳, 공시가 끊겨 뺀 곳 {len(gone_co)}곳" + (" (다음 실행 때 이어받습니다)" if wait else ""))
 say(f"2006년까지 넓힌 회사 {len(old_ok)}곳" + ("" if extra <= ready else " (새 회사를 모두 받은 뒤 시작)") + f", 옛 공시 {sum(1 for n in need if n not in recent)}건")
 _sum = {t: (m.get("sum") or 0) + sum(e["p"] or 0 for (a, b), e in edges.items() if b == t and e["k"] in "5h" and not e.get("g") and not e.get("m") and not e.get("pot")) for t, m in meta.items()}
 say(f"점검: 주주 합계 100% 초과 {sum(1 for v in _sum.values() if v > 100.5)}곳, 옛 신고를 뺀 곳 {sum(1 for m in meta.values() if m.get('old'))}곳, 최대주주 확인 필요 {sum(1 for m in meta.values() if m.get('chk'))}곳")
