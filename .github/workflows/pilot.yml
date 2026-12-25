@@ -6,7 +6,7 @@ permissions: { contents: read }
 jobs:
   pilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 180
     env:
       DART_KEY: ${{ secrets.DART_KEY }}
       PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
