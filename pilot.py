@@ -1,5 +1,34 @@
 # 점검: 받아둔 자료로 화면 자료를 다시 만들어 이상한 곳이 있는지 숫자만 남김. 회사는 이름 대신 목록 순번(#)으로 적음. 새 자료는 받지 않음
 import hashlib, os
+# 시가총액: 공공데이터포털(금융위원회 주식시세정보)에서 가장 최근 거래일의 전 종목을 받아 스몰캡이 몇 곳인지 셈. 숫자만 남김
+def market():
+    import requests, datetime, urllib.parse
+    key = urllib.parse.unquote(os.environ.get("DATA_KEY", "").strip())
+    if not key: print("CAP 키 없음"); return {}
+    for v in ("V3", "V2"):
+        url = f"https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_{v}/getStockPriceInfo_{v}"
+        for back in range(1, 12):
+            d = (datetime.date.today() - datetime.timedelta(days=back)).strftime("%Y%m%d"); items, page, total = [], 1, 1
+            while len(items) < total and page < 9:
+                try: r = requests.get(url, params=dict(serviceKey=key, numOfRows=1000, pageNo=page, resultType="json", basDt=d), timeout=60)
+                except Exception as e: print("CAP", v, d, type(e).__name__); break
+                try: b = r.json()["response"]["body"]
+                except Exception:
+                    t = r.text.replace(key, "*").replace(urllib.parse.quote(key, safe=""), "*"); print("CAP", v, d, r.status_code, " ".join(t.split())[:160]); break
+                total = int(b.get("totalCount") or 0); got = (b.get("items") or {}).get("item") or []; items += got; page += 1
+                if not got: break
+            else:
+                if items: print("CAP", v, d, f"전체 {total}줄, 받은 {len(items)}줄, 항목 {sorted(items[0])}"); return {i["srtnCd"][-6:]: i for i in items}
+            if not items and total == 1: break
+    return {}
+cap = market()
+if cap:
+    import json as _j
+    L_ = _j.loads(os.environ["MY_LIST"]); ours = {c for _, c in L_["companies"] + L_["more"]}
+    main = {c: i for c, i in cap.items() if i["mrktCtg"] != "KONEX" and c.endswith("0") and "스팩" not in i["itmsNm"]}
+    won = lambda i: int(i["mrktTotAmt"]); small = {c for c, i in main.items() if won(i) <= 10 ** 12}
+    print(f"CAP 코스피·코스닥 보통주(스팩 제외) {len(main)}곳, 1조 이하 {len(small)}곳, 5천억 이하 {sum(won(i) <= 5 * 10 ** 11 for i in main.values())}곳, 1천억 이하 {sum(won(i) <= 10 ** 11 for i in main.values())}곳")
+    print(f"CAP 지도 {len(ours)}곳 중 1조 이하 {len(ours & small)}곳, 1조 초과 {len((ours & set(main)) - small)}곳, 시세 없음 {len(ours - set(main))}곳")
 src = open("update.py", encoding="utf-8").read(); k = "START, DAY_CAP, TIME_CAP = time.time(), 15000, 4 * 3600"; assert src.count(k) == 1
 exec(compile(src.replace(k, "START, DAY_CAP, TIME_CAP = time.time(), 0, 0"), "update.py", "exec"))
 code = {n["id"]: n.get("code") for n in data["nodes"]}; mine = sorted({c for _, c in COMPANIES}); no = lambda t: mine.index(code[t]) if code.get(t) in mine else -1
