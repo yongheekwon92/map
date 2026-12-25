@@ -455,6 +455,7 @@ def parse_change(x):                    # 거래소 '최대주주 변경' 공시
     cnt = num(after(r"^소유주식수\(주\)$", B_, 8))
     if cnt and d["p"] and old_n and old_p:
         N, N0 = cnt / d["p"] * 100, old_n / old_p * 100
+        if "유상증자" in d["why"]: d["grow"] = (N0, N)
         imp = [q / p * 100 if p and q else None for _, _, p, q in d["rows"]]
         near = lambda x, y, tol: abs(x / y - 1) <= tol
         if N0 * .2 < N < N0 * 5:
@@ -673,6 +674,7 @@ COLS = dict(
 def sheet(k):
     return table([{"회사": targets[cc][0], "종목코드": targets[cc][1], "보고서": r["보고서"], **{a: r.get(b) for a, b in COLS[k].items()}} for cc, d in info.items() for r in d[k]])
 execs, holders, changes, invs = sheet("exec"), sheet("hold"), sheet("chg"), sheet("inv")
+if len(holders): holders = holders[~holders["이름"].str.strip().str.fullmatch(r"(?:기타|일반|소액)\s*(?:소액)?\s*주주.*")]     # 나머지 주주를 합친 줄은 한 사람이 아님
 
 # ---- 5% 보고: 정정공시는 원래 보고 날짜로, 고쳐진 원본은 정정본으로 바꿔 씀 ----
 ymd = lambda s: f"{s[:4]}-{s[4:6]}-{s[6:8]}"
@@ -854,6 +856,12 @@ MANUAL = MY["manual"]
 listed_by = {norm(a): c for a, c, _ in listed}
 canon = {norm(corp_name(by_code[c][0])): norm(n) for n, c in targets.values()}   # 사명이 바뀐 회사도 같은 곳으로
 canon.update(MY["alias"])
+kor = {}                                # 5% 보고 본문에는 영문, 제출인란에는 한글로 적힌 법인은 한글 이름 하나로
+for r in good:
+    en, ko = corp_name((r["p"] or {}).get("name")), corp_name(need[r["no"]]["flr_nm"])
+    if en and ko and re.search(r"[A-Za-z]{3}", en) and not re.search(r"[가-힣]", en) and len(re.findall(r"[가-힣]", ko)) >= 4 and "개인" not in (r["p"]["type"] or "") and not re.search(r"법무법인|회계법인|법률사무소", ko):
+        canon.setdefault(norm(en), canon.get(norm(ko), norm(ko))); kor[canon[norm(en)]] = ko
+lar = {canon.get(k, k): v for k, v in lar.items()}; parts = {canon.get(k, k): v for k, v in parts.items()}
 exec_birth = {}
 for p in people.values():
     for j in p["jobs"]:
@@ -866,11 +874,11 @@ def node(raw, company="", relate="", b=""):
         b = b or (next(iter(have)) if len(have) == 1 else "")
         i = f"p:{n}:{b}" if b else f"p:{n}@{company}"
         nodes.setdefault(i, dict(id=i, n=n, k="person")); return i
-    n = corp_name(raw); k = norm(n); k = canon.get(k, k)
+    n = corp_name(raw); k = norm(n); k = canon.get(k, k); n = kor.get(k, n)
     if not k: return None
     kind = "listed" if k in listed_by else "fund" if re.search(r"조합|펀드|사모|신탁|제\s*\d+\s*호", n) else "corp"
     nodes.setdefault(k, dict(id=k, n=n, k=kind, code=listed_by.get(k, ""))); return k
-SKIP = re.compile(r"^(기타|자기주식|소액주주|.*(합계|소계|총계)|계|-)$")
+SKIP = re.compile(r"^(기타|자기주식|(?:기타|일반|소액)\s*(?:소액)?\s*주주.*|.*(합계|소계|총계)|계|-)$")
 TOPREL = re.compile(r"(?:현\)?\s*)?(?:최대주주|최다출자자|본인|최대주주\s*\(?본인\)?|본인\s*\(?최대주주\)?)")
 def latest(df):                         # 회사별로 자료가 있는 가장 최근 보고서만
     recs = df.to_dict("records"); top = {}
@@ -1007,7 +1015,8 @@ for cc, (co, code) in targets.items():
                 else:
                     v = r["votes"]; was, new = r["p"]["shares"], now["p"]["shares"]
                     if r["rate"] - v >= .01: x["all"] = r["rate"]
-                    if was * 1.0005 < new <= was * 1.3: x["rc"] = v; v = round(r["cnt"] / new * 100, 2)      # 크게 늘면 무상증자·분할일 수 있어 그대로 둠
+                    raised = any(c.get("grow") and r["date"] <= d_ and abs(was / c["grow"][0] - 1) < .01 and abs(new / c["grow"][1] - 1) < .01 for d_, (_, c) in chg.items())
+                    if was * 1.0005 < new and (new <= was * 1.3 or raised): x["rc"] = v; v = round(r["cnt"] / new * 100, 2)      # 크게 늘면 무상증자·분할일 수 있어 그대로 둠
                     if x.get("rc") == v: x.pop("rc")
             edge(i, t, v, "5", "5% 보고(특별관계자 합산)", "보고일 " + r["date"], r["no"], dt=r["date"], **x)
         if top and not only and i != top and top not in r.get("ids", {}) and i not in group and r["rate"] > (total or 0):
@@ -1229,6 +1238,13 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 #mv .row{grid-template-columns:1fr auto auto;gap:0 12px;padding:9px 0}#mv .row>.co{grid-column:1/3;grid-row:1}#mv .row>.dt{grid-column:3;grid-row:1;text-align:right}#mv .row>.was{display:none}#mv .row .why{grid-column:1/-1}
 #map{display:block}#stage{height:64vh}.bar,.leg{left:16px}aside{border-left:0;border-top:1px solid var(--rule);padding:16px}.leg{max-width:calc(100% - 150px);font-size:12px;gap:2px 10px}
 #ovl>details>summary{grid-template-columns:1fr auto}#ovl>details>summary .m:last-child{grid-column:1/-1}}
+#grp{flex:1;overflow:auto;padding:0 24px 40px}.gh{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 0}.gh button{background:var(--bg);border:1px solid var(--mut);padding:4px 11px;font-size:13px;min-height:34px}.gh p{flex:1 1 420px;margin:0 0 0 4px;background:var(--hl);padding:7px 13px;font-size:15px}.gh p b{color:var(--ac)}
+.bar button.on{background:var(--ac);border-color:var(--ac);color:var(--bg);font-weight:700}
+.gg{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.78fr);gap:0 28px}.gg>div+div{border-left:1px solid var(--line);padding-left:28px}.gg h2{font-size:19px;letter-spacing:-.02em;margin:26px 0 4px}.gg h2:first-child{margin-top:4px}.gg svg{display:block;width:100%;max-height:calc(100vh - 235px);min-height:360px}.gg svg g{cursor:pointer}.gg .m{margin:0 0 6px}
+.gc{padding:9px 0 10px;border-top:1px solid var(--line)}.gt{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.gt button{border:0;background:none;padding:0;font-weight:700;font-size:15px;text-align:left}.gt button:hover{text-decoration:underline;text-underline-offset:3px}.gt span{white-space:nowrap;color:var(--mut);font-size:13px}.gt b{color:var(--ac);font-size:17px;margin-left:4px}
+.gb{display:flex;height:18px;background:var(--sub);margin:5px 0 6px}.gb i{border-right:2px solid var(--bg);background-clip:padding-box}.gk{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px}.gk i{display:inline-block;width:10px;height:10px;margin-right:5px}.gb i,.gk i{background-color:var(--ac)}
+.gr{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px}.gr b{flex:0 1 auto;min-width:4.2em}.gr span{text-align:right}.gr .m{display:block;margin:0}
+@media(max-width:1000px){.gg{grid-template-columns:1fr}.gg>div+div{border-left:0;padding-left:0}.gg>div+div h2,.gg h2:first-child{margin-top:24px}.gg svg{max-height:none;min-height:0}.gg.many .g1{order:2}#grp{padding:0 16px 40px}.gh p{margin:2px 0 0;flex-basis:100%}}
 @media print{.nav,.bar,.zoom{display:none}}
 </style></head><body>
 <header><div class="mast"><h1>스몰캡 지도</h1><span class="m" id="info"></span></div><div class="nav"><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button></div>
@@ -1239,8 +1255,9 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 <section><h2>최대주주 확인 필요</h2><p class="m">5% 보고에서 최대주주 측보다 큰 비율을 신고한 곳이 있습니다. 전환사채가 포함됐을 수 있습니다.</p><div id="chk"></div></section></div><p class="m foot">전자공시시스템(DART)에 올라온 공시로 만들었고 평일 아침과 저녁에 새로 고칩니다. <span id="exn"></span></p></div></main>
 <main id="map" hidden><div id="stage"><svg id="v" role="img" aria-label="지분 구조도"></svg>
 <div class="bar"><button id="back" disabled>이전</button><select id="th" aria-label="표시할 지분율"><option value="-1">모든 지분</option><option value="1">1% 이상</option><option value="5" selected>5% 이상</option><option value="20">20% 이상</option><option value="50">50% 이상</option></select>
-<select id="dp" aria-label="표시할 단계"><option value="1">1단계</option><option value="2" selected>2단계</option><option value="3">3단계</option></select><button id="png">그림 저장</button></div>
+<select id="dp" aria-label="표시할 단계"><option value="1">1단계</option><option value="2" selected>2단계</option><option value="3">3단계</option></select><button id="png">그림 저장</button><button id="grpb" class="on" hidden>그룹 보기</button></div>
 <div class="leg" id="leg"></div><div class="zoom"><button id="zo" aria-label="축소">−</button><button id="zi" aria-label="확대">＋</button><button id="fit">맞춤</button></div></div><aside id="side"></aside></main>
+<main id="grp" hidden></main>
 <main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 이름만 같으면 따로 두고 ‘동일인 확인 필요’로 표시했습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
 <main id="ov" hidden><div><div class="ob"><div class="seg" id="os"><button data-k="p" aria-pressed="true">확인된 인물</button><button data-k="n" aria-pressed="false">이름만 같은 인물</button><button data-k="c" aria-pressed="false">조합·법인</button><button data-k="b" aria-pressed="false">CB·증자 인수자</button><button data-k="m" aria-pressed="false">담보권자·전주</button></div>
 <select id="oy" aria-label="기간"><option value="0">전체 기간</option><option value="10" selected>최근 10년</option><option value="3">최근 3년</option><option value="1">최근 1년</option></select><label id="ofl"><input type="checkbox" id="of" checked> 금융사 관련 기록 빼기</label></div><p class="m" id="on"></p><div id="ovl"></div></div></main>
@@ -1259,54 +1276,48 @@ const dark=matchMedia('(prefers-color-scheme:dark)');
 const pal=()=>dark.matches?{bg:'#1c1c1c',ink:'#f2f2f2',mut:'#ababab',edge:'#8a8a8a',red:'#ff7b7b',big:'#8fcfa6',top:['#26402f','#8fcfa6'],f:['#8fcfa6','#000'],listed:['#1c1c1c','#f2f2f2'],corp:['#1c1c1c','#777'],fund:['#36303f','#9a8bb0'],person:['#26344a','#7f9cc4']}
 :{bg:'#fff',ink:'#000',mut:'#5c5c5c',edge:'#8a8a8a',red:'#c8102e',big:'#22643f',top:['#e4f0e6','#22643f'],f:['#22643f','#fff'],listed:['#fff','#000'],corp:['#fff','#9a9a9a'],fund:['#f0ecf5','#a596b8'],person:['#eaf1f9','#93acca']};
 const KIND={listed:'상장사',corp:'그 외 법인',fund:'조합·펀드',person:'개인'};
-const W=196,H=54,CX=292,RY=74;let cur,hist=[],open=new Set,box,view;
+const H=54,RY=74,phone=()=>innerWidth<760;let W=196,CX=292,cur,rest=[],hist=[],open=new Set,box,view;
 function pick(n,up){const th=+$('th').value,a=n[up?'i':'o'];let r=a.filter(e=>th<0||(e.p??-1)>=th);if(up&&a.length&&(a[0].g||!r.length)&&!r.includes(a[0]))r=[a[0],...r];return r}
 const topOf=id=>{const e=G.get(id).i[0];return e&&e.g?e:null};
 // 최대주주 측: 최대주주와 특관을 한 칸으로 묶어 두고, 누르면 펼침
 const side_=id=>{const n=G.get(id),g=n.i[0];if(!g?.g)return null;const ms=n.i.filter(e=>e.m&&e.p>0),sum=D.meta[id]?.sum;return ms.length&&sum>(g.p??0)+.004?{g,ms,sum,key:'g:'+id}:null};
-function layout(id){const dep=+$('dp').value,pos=new Map,tree=new Set,root={id,k:[],lv:0,ch:1};pos.set(id,root);
- for(const up of[true,false]){let lay=[root];for(let d=1;d<=dep;d++){const nx=[];for(const n of lay){const kids=[],sd=up?side_(n.id):null,op=sd&&open.has(sd.key);let es=pick(G.get(n.id),up);if(sd)es=op?[sd.g,...sd.ms,...es.filter(e=>!e.g&&!e.m)]:es.filter(e=>!e.m||e.c);for(const e of es){const o=up?e.s:e.t;if(!pos.has(o)){const c={id:o,k:[],lv:up?-d:d,ch:up&&n.ch&&e.g?1:0,gm:up&&e.m?1:0,grp:sd&&!op&&e.g?sd:null,par:n.id};pos.set(o,c);kids.push([c,e])}}
-  const key=n.id+up,cap=9;let show=kids;if(kids.length>cap&&!open.has(key)){show=kids.slice(0,cap-1);kids.slice(cap-1).forEach(([c])=>pos.delete(c.id))}
-  const arr=show.map(([c,e])=>{tree.add(e);nx.push(c);return c});if(show!==kids){const c={id:'+'+key,more:key,num:kids.length-show.length,k:[],lv:up?-d:d};pos.set(c.id,c);arr.push(c)}
+function layout(id){const dep=+$('dp').value,pos=new Map,tree=new Map,root={id,ky:id,k:[],lv:0,ch:1};pos.set(id,root);
+ for(const up of[true,false]){let lay=[root];for(let d=1;d<=dep;d++){const nx=[];for(const n of lay){const kids=[],sd=up?side_(n.id):null,op=sd&&open.has(sd.key);let es=pick(G.get(n.id),up);if(sd)es=op?[sd.g,...sd.ms,...es.filter(e=>!e.g&&!e.m)]:es.filter(e=>!e.m||e.c);for(const e of es){const o=up?e.s:e.t,rp=!up&&o!==id&&pos.get(o)?.lv<0,ky=rp?'r:'+n.id+o:o;if(rp||!pos.has(o)){const c={id:o,ky,rep:rp?1:0,k:[],lv:up?-d:d,ch:up&&n.ch&&e.g?1:0,gm:up&&e.m?1:0,grp:sd&&!op&&e.g?sd:null,par:n.id,pk:n.ky};pos.set(ky,c);kids.push([c,e])}}
+  const key=n.id+up,cap=9;let show=kids;if(kids.length>cap&&!open.has(key)){show=kids.slice(0,cap-1);kids.slice(cap-1).forEach(([c])=>pos.delete(c.ky))}
+  const arr=show.map(([c,e])=>{tree.set(e,up?[c.ky,n.ky]:[n.ky,c.ky]);if(!c.rep)nx.push(c);return c});if(show!==kids){const c={id:'+'+key,more:key,num:kids.length-show.length,k:[],lv:up?-d:d};pos.set(c.id,c);arr.push(c)}
   if(op){const c={id:'-'+sd.key,fold:sd.key,k:[],lv:-d};pos.set(c.id,c);arr.splice(arr.findLastIndex(x=>x.gm||x.id===sd.g.s)+1,0,c)}
   n[up?'u':'k2']=arr;if(n!==root)n.k=arr}lay=nx}}
  const hh=n=>n.h=Math.max(RY,n.k.reduce((s,c)=>s+hh(c),0));
  const put=(kids,y)=>{let t=y-kids.reduce((s,c)=>s+c.h,0)/2;for(const c of kids){c.x=c.lv*CX;c.y=t+c.h/2;t+=c.h;put(c.k,c.y)}};
  root.x=root.y=0;for(const s of['u','k2']){const a=root[s]||[];a.forEach(hh);put(a,0)}
  let t=[...pos.values()].filter(n=>n.ch).sort((a,b)=>a.lv-b.lv)[0];
- for(let e,k=0;t&&-t.lv>=dep&&k<20&&(e=topOf(t.id));k++){if(pos.has(e.s))break;const c={id:e.s,k:[],lv:t.lv-1,ch:1,par:t.id,x:t.x,y:t.y-96};pos.set(e.s,c);tree.add(e);t=c}
+ for(let e,k=0;t&&-t.lv>=dep&&k<20&&(e=topOf(t.id));k++){if(pos.has(e.s))break;const c={id:e.s,k:[],lv:t.lv-1,ch:1,par:t.id,x:t.x,y:t.y-96};c.ky=e.s;pos.set(e.s,c);tree.set(e,[e.s,t.ky]);t=c}
  const ex=D.edges.filter(e=>!tree.has(e)&&pos.has(e.s)&&pos.has(e.t)&&(+$('th').value<0||(e.p??-1)>=+$('th').value));return{pos,tree,ex}}
 const wid=c=>/[\u1100-\uffff]/.test(c)?1:/[A-Z]/.test(c)?.74:.58;function cut(s,m){let w=0,o='';for(const c of s){w+=wid(c);if(w>m)return o+'…';o+=c}return o}
-function tag(n){const c=pal(),sm=D.meta[n.par]?.sum,tp=topOf(n.par),t=n.lv===-1?(!n.grp&&sm>(tp?.p??0)+.01?`최대주주, 특관 포함 ${P(sm)}`:'최대주주'):cut(G.get(n.par).n,6)+' 최대주주';let w=14;for(const h of t)w+=h===' '?4:wid(h)*11.6;const x=n.x-W/2+10,y=n.y-H/2-15;
+function tag(n){const c=pal(),sm=D.meta[n.par]?.sum,tp=topOf(n.par),t=n.par===cur?(!n.grp&&sm>(tp?.p??0)+.01?`최대주주, 특관 포함 ${P(sm)}`:'최대주주'):cut(G.get(n.par).n,6)+' 최대주주';let w=14;for(const h of t)w+=h===' '?4:wid(h)*11.6;const x=n.x-W/2+10,y=n.y-H/2-15;
  return `<text x="${n.x-W/2}" y="${n.y-H/2-7}" font-size="12" font-weight="700" fill="${c.big}" stroke="${c.bg}" stroke-width="4" paint-order="stroke">${E(t)}</text>`}
-function draw(keep){const c=pal(),{pos,tree,ex}=layout(cur),lines=[],labs=[],nodes=[];
+function draw(keep){$('grpb').hidden=!CN.has(cur);W=phone()?150:196;CX=phone()?224:292;const c=pal(),{pos,tree,ex}=layout(cur);rest=ex;const lines=[],labs=[],nodes=[];
  const lab=(x,y,t,col)=>labs.push(`<text x="${x}" y="${y}" text-anchor="middle" font-size="14" font-weight="700" fill="${col}" stroke="${c.bg}" stroke-width="5" paint-order="stroke" stroke-linejoin="round">${E(t)}</text>`);
- let x0=-W/2,x1=W/2,y0=-H,y1=H,ln=0;const base=Math.max(...[...pos.values()].map(n=>n.y))+H/2+34;
- const lane=(a,b)=>{const k=ln++,Y=base+k*30,p=a.x+W/2,g1=p+14+k*7,q=b.x-W/2,g2=q-24-k*7,sy=a.y+12,ey=b.y+13,s=g2>g1?1:-1,R=10;y1=Math.max(y1,Y+6);x0=Math.min(x0,g2-8);x1=Math.max(x1,g1+8);
-  const low=n=>![...pos.values()].some(m=>m!==n&&m.x===n.x&&m.y>n.y);
-  if(low(b)){const bx=b.x-50-k*12,by=b.y+H/2+5,st=low(a)?`M${a.x+40} ${a.y+H/2}V${Y-R}Q${a.x+40} ${Y} ${a.x+40+R} ${Y}`:`M${p} ${sy}H${g1-R}Q${g1} ${sy} ${g1} ${sy+R}V${Y-R}Q${g1} ${Y} ${g1+R} ${Y}`;if(b.x>a.x)return[st+`H${bx-R}Q${bx} ${Y} ${bx} ${Y-R}V${by}`,(g1+bx)/2,Y+5]}
-  return[`M${p} ${sy}H${g1-R}Q${g1} ${sy} ${g1} ${sy+R}V${Y-R}Q${g1} ${Y} ${g1+s*R} ${Y}H${g2-s*R}Q${g2} ${Y} ${g2} ${Y-R}V${ey+R}Q${g2} ${ey} ${g2+R} ${ey}H${q-5}`,(g1+g2)/2,Y+5]};
- for(const e of[...tree,...ex]){const a=pos.get(e.s),b=pos.get(e.t),cy=e.c&&!e.g,col=e.g||e.m?c.big:cy?c.red:c.edge,w=e.g?3.6:1.3+Math.min(e.p??0,100)/100*1.2,dash=cy?'stroke-dasharray="7 4"':!e.g&&e.k==='5'?'stroke-dasharray="2 5" stroke-linecap="round"':'';let d,lx,ly;
-  if(tree.has(e)&&a.x===b.x&&a.y<b.y){const x=a.x+66;d=`M${x} ${a.y+H/2}V${b.y-H/2-5}`;lx=x+36;ly=(a.y+b.y)/2+4;x1=Math.max(x1,lx+30)}
-  else if(b.x>a.x&&(tree.has(e)||b.x-a.x<CX*1.5)){const p=a.x+W/2,q=b.x-W/2-5,m=(p+q)/2;d=`M${p} ${a.y}C${m} ${a.y} ${m} ${b.y} ${q} ${b.y}`;if(tree.has(e)){const out=b.lv>0;lx=out?q-30:p+(e.rc||e.est||e.pot?42:30);const low=out?b.y>a.y+2:a.y>b.y+2;ly=(out?b.y:a.y)+(low?19:-9)}else{lx=m;ly=(a.y+b.y)/2-6}}
-  else if(b.x===a.x){const p=a.x+W/2,q=p+58;d=`M${p} ${a.y+8}C${q} ${a.y+8} ${q} ${b.y-8} ${p+5} ${b.y-8}`;lx=p+44;ly=(a.y+b.y)/2+4}
-  else [d,lx,ly]=lane(a,b);
-  lines.push([e.g?1:0,`<path d="${d}" fill="none" stroke="${col}" stroke-width="${w.toFixed(1)}" ${dash} marker-end="url(#${e.g?'b':cy?'r':'g'})"/>`]);lab(lx,ly,(cy?'↻ ':'')+(a.grp&&e.g&&a.par===e.t?P(a.grp.sum):PE(e)),e.g?c.big:cy?c.red:c.ink)}
+ let x0=-W/2,x1=W/2,y0=-H,y1=H;
+ for(const[e,[ka,kb]]of tree){const a=pos.get(ka),b=pos.get(kb);if(!a||!b)continue;const col=e.g||e.m?c.big:c.edge,w=e.g?3.2:1.6,dash=!e.g&&e.k==='5'?'stroke-dasharray="2 5" stroke-linecap="round"':'';let d,lx,ly;
+  if(a.x===b.x){const x=a.x+W/3;d=`M${x} ${a.y+H/2}V${b.y-H/2-5}`;lx=x+36;ly=(a.y+b.y)/2+4;x1=Math.max(x1,lx+30)}
+  else{const p=a.x+W/2,q=b.x-W/2-5,m=(p+q)/2,out=b.lv>0,low=out?b.y>a.y+2:a.y>b.y+2;d=`M${p} ${a.y}C${m} ${a.y} ${m} ${b.y} ${q} ${b.y}`;lx=out?q-30:p+(e.rc||e.est||e.pot?42:30);ly=(out?b.y:a.y)+(low?19:-9)}
+  lines.push([e.g?1:0,`<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" ${dash} marker-end="url(#${e.g?'b':'g'})"/>`]);lab(lx,ly,a.grp&&e.g&&a.par===e.t?P(a.grp.sum):PE(e),e.g?c.big:c.ink)}
  for(const n of pos.values()){x0=Math.min(x0,n.x-W/2);x1=Math.max(x1,n.x+W/2);y0=Math.min(y0,n.y-H/2);y1=Math.max(y1,n.y+H/2);
   if(n.more){nodes.push(`<g data-more="${E(n.more)}" tabindex="0" role="button" style="cursor:pointer"><rect x="${n.x-W/2}" y="${n.y-18}" width="${W}" height="36" fill="${c.bg}" stroke="${c.edge}" stroke-dasharray="4 4"/><text x="${n.x}" y="${n.y+5}" text-anchor="middle" font-size="14" fill="${c.mut}">${n.num}곳 더 보기</text></g>`);continue}
   if(n.fold){nodes.push(`<g data-fold="${E(n.fold)}" tabindex="0" role="button" style="cursor:pointer"><rect x="${n.x-W/2}" y="${n.y-15}" width="${W}" height="30" fill="${c.bg}" stroke="${c.edge}" stroke-dasharray="4 4"/><text x="${n.x}" y="${n.y+5}" text-anchor="middle" font-size="13" fill="${c.mut}">특관 접기</text></g>`);continue}
-  const g=G.get(n.id),f=n.id===cur,T=n.ch&&!f,[bg,bd]=f?[c.f[0],c.f[0]]:T||n.gm?c.top:c[g.k],tx=f?c.f[1]:c.ink;
-  nodes.push(`<g ${n.grp?`data-more="${E(n.grp.key)}"`:`data-id="${E(n.id)}"`} tabindex="0" role="button" aria-label="${E(g.n)}${n.grp?` 외 특관 ${n.grp.ms.length}명, 눌러서 펼치기`:''}" style="cursor:pointer"><title>${E(g.n)}</title><rect x="${n.x-W/2}" y="${n.y-H/2}" width="${W}" height="${H}" rx="${g.k==='person'?H/2:0}" fill="${bg}" stroke="${bd}" stroke-width="${T?3:1.2}"/><text x="${n.x}" y="${n.y-1}" text-anchor="middle" font-size="17" font-weight="700" fill="${tx}">${E(cut(g.n,10.5))}</text><text x="${n.x}" y="${n.y+17}" text-anchor="middle" font-size="13" ${n.grp?'font-weight="700"':''} fill="${f?c.f[1]:n.grp?c.big:c.mut}">${n.grp?`외 특관 ${n.grp.ms.length}명 펼치기`:E([KIND[g.k],g.code].filter(Boolean).join(' ')+(n.gm?', 특관':''))}</text>${T?tag(n):''}</g>`)}
+  const g=G.get(n.id),f=n.id===cur,T=n.ch&&!f,[bg,bd]=n.rep?[c.bg,c.red]:f?[c.f[0],c.f[0]]:T||n.gm?c.top:c[g.k],tx=f?c.f[1]:c.ink;
+  nodes.push(`<g ${n.grp?`data-more="${E(n.grp.key)}"`:`data-id="${E(n.id)}"`} tabindex="0" role="button" aria-label="${E(g.n)}${n.grp?` 외 특관 ${n.grp.ms.length}명, 눌러서 펼치기`:''}" style="cursor:pointer"><title>${E(g.n)}</title><rect x="${n.x-W/2}" y="${n.y-H/2}" width="${W}" height="${H}" rx="${g.k==='person'?H/2:0}" fill="${bg}" stroke="${bd}" stroke-width="${T?3:n.rep?1.6:1.2}" ${n.rep?'stroke-dasharray="6 4"':''}/><text x="${n.x}" y="${n.y-1}" text-anchor="middle" font-size="17" font-weight="700" fill="${tx}">${E(cut(g.n,phone()?8:10.5))}</text><text x="${n.x}" y="${n.y+17}" text-anchor="middle" font-size="13" ${n.grp?'font-weight="700"':''} fill="${n.rep?c.red:f?c.f[1]:n.grp?c.big:c.mut}">${n.rep?'순환출자, 왼쪽에도 있음':n.grp?`외 특관 ${n.grp.ms.length}명 펼치기`:E([KIND[g.k],g.code].filter(Boolean).join(' ')+(n.gm?', 특관':''))}</text>${T?tag(n):''}</g>`)}
  const mk=(i,col)=>`<marker id="${i}" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" fill="${col}"/></marker>`;
- $('v').innerHTML=`<defs>${mk('g',c.edge)}${mk('r',c.red)}${mk('b',c.big)}</defs>${lines.sort((a,b)=>a[0]-b[0]).map(l=>l[1]).join('')}${nodes.join('')}${labs.join('')}`;
+ $('v').innerHTML=`<defs>${mk('g',c.edge)}${mk('b',c.big)}</defs>${lines.sort((a,b)=>a[0]-b[0]).map(l=>l[1]).join('')}${nodes.join('')}${labs.join('')}`;
  box=[x0-24,y0-24,x1-x0+48,y1-y0+48];if(!keep)fit();
- $('leg').innerHTML=`<span><i style="background:${c.top[0]};border:2px solid ${c.big}"></i>최대주주와 특관</span><span><i class="ln" style="border-top:4px solid ${c.big}"></i>최대주주 지분</span>`+Object.keys(KIND).map(k=>`<span><i style="background:${c[k][0]};border-color:${c[k][1]}${k==='person'?';border-radius:6px':''}"></i>${KIND[k]}</span>`).join('')+`<span><i class="ln" style="border-color:${c.red}"></i>순환·상호출자</span><span><i class="ln" style="border-top-style:dotted;border-color:${c.edge}"></i>5% 보고</span>`}
+ $('leg').innerHTML=`<span><i style="background:${c.top[0]};border:2px solid ${c.big}"></i>최대주주와 특관</span><span><i class="ln" style="border-top:4px solid ${c.big}"></i>최대주주 지분</span>`+Object.keys(KIND).map(k=>`<span><i style="background:${c[k][0]};border-color:${c[k][1]}${k==='person'?';border-radius:6px':''}"></i>${KIND[k]}</span>`).join('')+`${[...pos.values()].some(n=>n.rep)?`<span><i style="background:none;border:1.5px dashed ${c.red}"></i>순환출자</span>`:''}<span><i class="ln" style="border-top-style:dotted;border-color:${c.edge}"></i>5% 보고</span>`}
 const setV=()=>$('v').setAttribute('viewBox',view.join(' '));
-function fit(){const r=$('stage').getBoundingClientRect(),top=64,bot=64,ah=Math.max(120,r.height-top-bot),small=r.width<700;let s=Math.min(r.width/box[2],ah/box[3],1.15);const lo=small?.62:.5;let mx=box[0]+box[2]/2,my=box[1]+box[3]/2;if(s<lo){s=lo;if(box[2]*s>r.width)mx=0;if(box[3]*s>ah)my=0}
+function fit(){const r=$('stage').getBoundingClientRect(),top=Math.max(64,document.querySelector('.bar').offsetHeight+30),bot=64,ah=Math.max(120,r.height-top-bot),small=r.width<700;let s=Math.min(r.width/box[2],ah/box[3],1.15);const lo=small?.56:.5;let mx=box[0]+box[2]/2,my=box[1]+box[3]/2;if(s<lo){s=lo;if(box[2]*s>r.width)mx=0;if(box[3]*s>ah)my=0}
  view=[mx-r.width/2/s,my-(top+ah/2)/s,r.width/s,r.height/s];setV()}
 function zoom(f,px,py){const r=$('stage').getBoundingClientRect();px??=r.width/2;py??=r.height/2;const nw=view[2]/f;if(nw<r.width/3||nw>r.width*6)return;const ux=view[0]+px/r.width*view[2],uy=view[1]+py/r.height*view[3];view=[ux-(ux-view[0])/f,uy-(uy-view[1])/f,view[2]/f,view[3]/f];setV()}
 const list=(a,up)=>a.map(e=>`<div class="r"><button data-id="${E(up?e.s:e.t)}">${E(G.get(up?e.s:e.t).n)}${up&&e.g?'<span class="tg">최대주주</span>':up&&e.m?'<span class="tg">특관</span>':''}</button><span>${PE(e)}</span><div class="m">${J([e.d,e.w])}${X(e)}${e.rc?`<br>신고 때는 ${P(e.rc)}였고, 그 뒤 늘어난 주식 수로 다시 계산한 값입니다.`:''}${e.all?`<br>전환사채 등까지 합치면 ${P(e.all)}`:''}${e.pot?'<br>지금은 주식이 아니라 전환사채 등으로 갖고 있습니다.':''}${e.f5?`<br>5% 보고 합산 ${P(e.f5[0])}, ${E(e.f5[1])}${L(e.f5[2])}`:''}</div></div>`).join('');
-function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>e.c).length;let h=`<h2>${E(n.n)}</h2><div class="m">${J([KIND[n.k],n.m,n.code])}</div>`;
+function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>e.c).length;let h=`<h2>${E(n.n)}</h2><div class="m">${J([KIND[n.k],n.m,n.code])}</div>`;const xs=[...rest].sort(big2);
  const main=topOf(cur),sd=side_(cur);if(main)h+=`<p class="big">최대주주<br><b>${E(G.get(main.s).n)}</b> ${sd?`외 특관 ${sd.ms.length}명 <strong>${P(sd.sum)}</strong>`:PE(main)}</p>${sd?`<div>${E(G.get(main.s).n)} 본인 ${PE(main)}</div>`:''}${co?.side?.all?`<div class="m">전환사채 등까지 합치면 ${P(co.side.all)} (${E(co.side.ad)} 5% 보고)${L(co.side.an)}</div>`:''}`;
  const ch=[],sn=new Set([cur]);for(let e=main;e&&!sn.has(e.s);e=topOf(e.s)){ch.push(e);sn.add(e.s)}
  if(ch.length>1)h+=`<h3>맨 위까지 따라가기</h3>`+ch.map((e,i)=>`<div class="r"><button data-id="${E(e.s)}">${i+1}. ${E(G.get(e.s).n)}</button><span>${PE(e)}</span><div class="m">${E(G.get(e.t).n)}의 최대주주${X(e)}</div></div>`).join('')+(G.get(ch.at(-1).s).k==='person'?'':'<p class="m">그 위 주주는 수집된 자료에 없습니다. 확인이 필요합니다.</p>');
@@ -1315,6 +1326,7 @@ function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>
  if(co?.ex?.length)h+=`<div class="note"><b>최근 공시로 바뀐 주주</b>${co.ex.map(k=>`<br>${E(k[0])} ${P(k[1])}에서 ${P(k[2])}로 (${E(k[3])})${L(k[4])}`).join('')}</div>`;
  if(n.q)h+=`<div class="note"><b>동일인 확인 필요</b><br>${E(n.q)}</div>`;
  if(cyc)h+=`<p class="warn">순환·상호출자 고리에 들어 있습니다.</p>`;
+ if(xs.length)h+=`<details class="note"><summary>그림에서 뺀 서로의 지분 ${xs.length}건</summary><div class="m">그림에 나온 회사끼리 갖고 있는 지분입니다. 선이 겹쳐 읽기 어려워 표로 옮겼습니다.</div>${xs.map(e=>`<div class="r"><b>${E(G.get(e.s).n)}</b><span>${PE(e)}</span><div class="m">${E(G.get(e.t).n)} 지분${X(e)}</div></div>`).join('')}</details>`;
  if(n.i.length)h+=`<h3>주주 ${n.i.length}</h3>`+(sd?`<details class="sd"><summary><span>${E(G.get(main.s).n)} 외 특관 ${sd.ms.length}명</span><b>${P(sd.sum)}</b></summary>${list([main,...sd.ms],1)}</details>`+list(n.i.filter(e=>e!==main&&!sd.ms.includes(e)),1):list(n.i,1));if(n.o.length)h+=`<h3>${n.k==='person'?'보유 지분':'출자한 곳'} ${n.o.length}</h3>`+list(n.o,0);
  const cb=D.cb?.[cur];if(cb){const one=c=>`<div class="r"><b>${E(c.y)}</b><span>${E(c.t)}</span><div class="m">${E(c.d)} 결정${c.pay?', 납입 예정 '+E(c.pay):''}${c.fx?', '+E(c.fx)+' 정정본':''}${L(c.no)}${c.ask?'<br><b style="color:var(--up)">철회·취소 언급 있음, 확인 필요</b>':''}${c.w.slice(0,20).map(w=>`<br><button data-p="${E(w[0])}" style="font-weight:600">${E(w[0])}</button> ${J([w[1],w[2]])}`).join('')}${c.w.length>20?`<br>외 ${c.w.length-20}곳`:''}</div></div>`;
   h+=`<h3>CB·증자 인수자 ${cb.length}건</h3><p class="m" style="margin:0 0 6px">발행 결정 공시 기준입니다. 실제 납입 여부는 따로 확인하세요.</p>`+cb.slice(0,4).map(one).join('')+(cb.length>4?`<details><summary>${cb.length-4}건 더 보기</summary>${cb.slice(4).map(one).join('')}</details>`:'')}
@@ -1325,7 +1337,67 @@ function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>
   if(same.length)h+=`<p><button class="lnk" data-p="${E(n.n)}">이 이름의 기록 모두 보기</button></p>`}
  $('side').innerHTML=h;$('side').scrollTop=0}
 function go(id,back){if(!G.has(id))return;if(cur&&!back&&cur!==id)hist.push(cur);cur=id;open.clear();$('back').disabled=!hist.length;tab(1);draw();side()}
-function tab(k){$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('ov').hidden=k!==3;$('t3').setAttribute('aria-pressed',k===3);$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1);$('t2').setAttribute('aria-pressed',k===2)}
+function tab(k){$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('ov').hidden=k!==3;$('grp').hidden=k!==4;$('t3').setAttribute('aria-pressed',k===3);$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1||k===4);$('t2').setAttribute('aria-pressed',k===2)}
+// ---- 그룹 보기: 서로 지분이 돌고 도는 회사들만 모아 고리와 막대로 ----
+const CN=new Map;D.edges.forEach(e=>{if(e.c)for(const[a,b]of[[e.s,e.t],[e.t,e.s]]){if(!CN.has(a))CN.set(a,new Set);CN.get(a).add(b)}});
+let gs=null,gbox,GR;
+const real=e=>e.p>0&&!e.pot&&!e.pref;
+function chgOf(e){const a=T.l.filter(f=>f.i===e.t&&NK(f.w)===NK(G.get(e.s).n));if(!a.length)return null;const z=a.at(-1),d=z.b==null?null:a[0].v-z.b;return d!=null&&Math.abs(d)<.01?null:{d,f:a[0],b:z.b,t:d==null?'새로 보고':`${+Math.abs(d).toFixed(2)}%p ${d>0?'늘어남':'줄어듦'}`}}
+function group(id){const S=new Set([id]),q=[id];while(q.length)for(const x of CN.get(q.pop()))if(!S.has(x)){S.add(x);q.push(x)}
+ const M=[...S].sort(),es=D.edges.filter(e=>S.has(e.s)&&S.has(e.t));let loop=[],lo=-1,left=2e5;
+ for(const ok of[e=>real(e)&&e.p>=1,()=>1]){const nx=new Map(M.map(m=>[m,es.filter(e=>e.s===m&&ok(e))]));
+  const dfs=(st,path,seen,mn)=>{for(const e of nx.get(path.at(-1))){if(left--<0)return;const m=Math.min(mn,e.p??0);if(e.t===st){if(path.length>loop.length||path.length===loop.length&&m>lo){loop=[...path];lo=m}}else if(path.length<10&&!seen.has(e.t)&&e.t>st){seen.add(e.t);path.push(e.t);dfs(st,path,seen,m);path.pop();seen.delete(e.t)}}};
+  for(const m of M)dfs(m,[m],new Set([m]),1e9);if(loop.length)break}
+ const own=M.map(m=>[m,topOf(m)]).filter(([m,e])=>e&&!S.has(e.s)).map(([m,e])=>({m,e,sd:side_(m),on:loop.includes(m)})).sort((a,b)=>b.on-a.on||(b.e.p??0)-(a.e.p??0));
+ const k=loop.indexOf((own.find(o=>o.on)||{m:id}).m);if(k>0)loop=[...loop.slice(k),...loop.slice(0,k)];
+ return{M,es,loop,own,nx:e=>{const i=loop.indexOf(e.s);return i>=0&&loop[(i+1)%loop.length]===e.t}}}
+function ringLay(g){const N=g.loop.length,R=N>2?Math.max(114,80/Math.sin(Math.PI/N)):104,P=new Map,rd=a=>a*Math.PI/180;
+ g.loop.forEach((id,i)=>{const a=rd(-90+360/N*i);P.set(id,{id,x:R*Math.cos(a),y:R*Math.sin(a),r:37,on:1})});
+ const segs=[],near=(p,a,b)=>{const dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1)));return Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy)},ccw=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x),X=(a,b,c,d)=>ccw(a,b,c)*ccw(a,b,d)<0&&ccw(c,d,a)*ccw(c,d,b)<0;
+ const put=(id,o,nb)=>{let best=null,bc=1e9;const V=[...P.values()],bx=[Math.min(...V.map(v=>v.x-v.r)),Math.max(...V.map(v=>v.x+v.r)),Math.min(...V.map(v=>v.y-v.r)),Math.max(...V.map(v=>v.y+v.r))];
+  for(const q of[80,104,122,140,170,215,270,330])for(let a=0;a<360;a+=15){const p={...o,id,x:(R+q)*Math.cos(rd(a)),y:(R+q)*Math.sin(rd(a))};if(V.some(v=>Math.hypot(v.x-p.x,v.y-p.y)<v.r+p.r+24)||o.own&&(n=>{const dx=n.x-p.x,dy=n.y-p.y,l=Math.hypot(dx,dy);return l-n.r-Math.min(50*l/Math.abs(dx||1e-6),22*l/Math.abs(dy||1e-6))<66})(nb[0])||segs.some(([u,w])=>near(p,u,w)<p.r+6))continue;
+   let c=1.2*(Math.max(0,bx[0]-p.x+p.r)+Math.max(0,p.x+p.r-bx[1]))+.5*(Math.max(0,bx[2]-p.y+p.r)+Math.max(0,p.y+p.r-bx[3]));for(const n of nb){c+=Math.hypot(n.x-p.x,n.y-p.y)/nb.length;for(const v of V)if(v!==n&&near(v,p,n)<v.r+8)c+=260;for(const[u,w]of segs)if(u!==n&&w!==n&&X(p,n,u,w))c+=70}if(c<bc){bc=c;best=p}}
+  if(!best){best={...o,id,x:R+320,y:P.size*70-200}}P.set(id,best);nb.forEach(n=>segs.push([best,n]))};
+ const rest_=g.M.filter(m=>!P.has(m)),nbs=m=>[...new Set(g.es.filter(e=>e.s===m||e.t===m).map(e=>e.s===m?e.t:e.s))].filter(x=>P.has(x)).map(x=>P.get(x));
+ while(rest_.length){rest_.sort((a,b)=>nbs(b).length-nbs(a).length);const m=rest_.shift();put(m,{r:32},nbs(m))}
+ for(const o of g.own.filter(o=>o.on).slice(0,2))put('o:'+o.m,{r:46,own:o},[P.get(o.m)]);return{P,R}}
+function ringSvg(){const g=GR,{P:O,R}=g.lay,N=g.loop.length,c=pal(),blue=dark.matches?'#8fb8ea':'#3f6fa8',gray=dark.matches?'#5d5d5d':'#c9ccc9',up=dark.matches?'#ff7b7b':'#c8102e',dn=dark.matches?'#86b4ff':'#0b4ea2';
+ const bz=[...O.values()].map(p=>p.own?{x:p.x-50,y:p.y-22,w:100,h:44}:{c:p,x:p.x-p.r,y:p.y-p.r,w:2*p.r,h:2*p.r}),hit=b=>bz.some(z=>z.c?Math.hypot(Math.max(b.x-z.c.x,0,z.c.x-b.x-b.w),Math.max(b.y-z.c.y,0,z.c.y-b.y-b.h))<z.c.r+2:b.x<z.x+z.w&&z.x<b.x+b.w&&b.y<z.y+z.h&&z.y<b.y+b.h);
+ let Ls='',T_='',Ns='',x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;const grow=(x,y)=>{x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y)};bz.forEach(b=>{grow(b.x,b.y);grow(b.x+b.w,b.y+b.h)});
+ const tw=(t,z)=>[...t].reduce((a,h)=>a+(h===' '?.28:h==='.'?.3:wid(h))*z,0),on=e=>gs?e.s===gs||e.t===gs:g.nx(e),thin=N>2?g.es.filter(g.nx).filter(real).sort((a,b)=>a.p-b.p)[0]:null;
+ const label=(at,rows,col,st)=>{const w=Math.max(...rows.map((t,i)=>tw(t,i?11.5:14)))+(st?14:4),h=(st?6:2)+15*rows.length+1;let p=null;for(const k of[0,10,20,30,42,56]){for(const t of[.5,.44,.56,.38,.62,.3,.7]){const q=at(t),l=Math.hypot(...q)||1;q[0]+=q[0]/l*k;q[1]+=q[1]/l*k;if(!hit({x:q[0]-w/2,y:q[1]-h/2,w,h})){p=q;break}}if(p)break}p??=at(.5);const[x,y]=p,f=st==='thin'?c.ink:c.bg;bz.push({x:x-w/2,y:y-h/2,w,h});grow(x-w/2,y);grow(x+w/2,y);
+  T_+=`<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" fill="${f}" ${st?`stroke="${st==='thin'?c.ink:st}"`:''}/>`+rows.map((t,i)=>`<text x="${x}" y="${y-h/2+(st?15:13)+15*i}" text-anchor="middle" font-size="${i?11.5:14}" font-weight="700" fill="${st==='thin'?c.bg:i?st:col}">${E(t)}</text>`).join('')};
+ const line=(d,col,w,m)=>`<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" marker-end="url(#${m})"/>`,done=[];
+ for(const e of[...g.es].sort((a,b)=>on(a)-on(b)||(a.p??0)-(b.p??0))){const o=on(e),A=O.get(e.s),Z=O.get(e.t),col=!o?gray:!gs||e.s===gs?c.big:blue,w=o?1.8+(e.p||0)/17:1.3,mk=!o?'kg':!gs||e.s===gs?'kb':'kh';let d,at;
+  if(g.nx(e)){const i=g.loop.indexOf(e.s),z=360/N,a0=-90+z*i+(41/R)*57.3,a1=-90+z*(i+1)-(52/R)*57.3,q=a=>[R*Math.cos(a*Math.PI/180),R*Math.sin(a*Math.PI/180)];d=`M${q(a0)}A${R} ${R} 0 0 1 ${q(a1)}`;at=t=>q(a0+(a1-a0)*t)}
+  else{const dx=Z.x-A.x,dy=Z.y-A.y,l=Math.hypot(dx,dy),rev=g.es.some(f=>f.s===e.t&&f.t===e.s&&!g.nx(f)),mid=k=>[(A.x+Z.x)/2+dy/l*k,(A.y+Z.y)/2-dx/l*k],ks=rev?[13,34,58,84,112,-34,-58,-84,-112]:[0,28,-28,52,-52,80,-80,112,-112];let best;
+   const B=(m,t)=>[(1-t)**2*A.x+2*t*(1-t)*m[0]+t*t*Z.x,(1-t)**2*A.y+2*t*(1-t)*m[1]+t*t*Z.y],bad=k=>{const m=mid(k);let b=0;for(let t=.05;t<1;t+=.05){const[x,y]=B(m,t);for(const v of O.values())if(v!==A&&v!==Z&&Math.hypot(v.x-x,v.y-y)<v.r+6)b++;if(!gs&&Math.abs(x)<40&&Math.abs(y)<24)b+=.5}return b};best=ks.map(k=>[bad(k),k]).sort((a,b)=>a[0]-b[0]||Math.abs(a[1])-Math.abs(b[1]))[0][1];
+   const m=mid(best),ct=(p,r)=>{const h=Math.hypot(m[0]-p.x,m[1]-p.y);return[p.x+(m[0]-p.x)/h*r,p.y+(m[1]-p.y)/h*r]};d=`M${ct(A,A.r+3)}Q${m} ${ct(Z,Z.r+15)}`;at=t=>B(m,t);grow(...B(m,.5))}
+  Ls+=line(d,col,w,mk);if(o)done.push([e,at,col])}
+ for(const[e,at,col]of done){const h=chgOf(e),rows=[PE(e)];if(!gs&&e===thin)rows.push('가장 얇은 곳');if(h)rows.push(h.t);label(at,rows,col,!gs&&e===thin?'thin':h?(h.d<0?dn:up):'')}
+ const near=i=>gs?i===gs||g.es.some(e=>on(e)&&(e.s===i||e.t===i)):O.get(i).on;
+ for(const p of O.values()){if(p.own){const{e,m,sd}=p.own,Z=O.get(m),dx=Z.x-p.x,dy=Z.y-p.y,l=Math.hypot(dx,dy),k=Math.min(50/Math.abs(dx||1e-6),22/Math.abs(dy||1e-6)),a=[p.x+dx*k,p.y+dy*k],b=[Z.x-dx/l*(Z.r+15),Z.y-dy/l*(Z.r+15)],dim=gs&&gs!==m,h=G.get(e.s);Ls+=line(`M${a}L${b}`,dim?gray:c.big,dim?1.3:3,dim?'kg':'kb');if(!dim)label(t=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],[sd?P(sd.sum):PE(e)],c.big,'');
+   Ns+=`<g data-go="${E(e.s)}" tabindex="0" role="button" aria-label="${E(h.n)}"><title>${E(h.n)}</title><rect x="${p.x-50}" y="${p.y-22}" width="100" height="44" rx="${h.k==='person'?22:0}" fill="${c[h.k][0]}" stroke="${dim?c.edge:c.big}" stroke-width="${dim?1.2:2}"/><text x="${p.x}" y="${p.y-2}" text-anchor="middle" font-size="14" font-weight="700" fill="${c.ink}">${E(cut(h.n,6.2))}</text><text x="${p.x}" y="${p.y+14}" text-anchor="middle" font-size="11" fill="${c.mut}">${sd?'외 특관 '+sd.ms.length+'명':E(cut(G.get(m).n,3.7))+' 최대주주'}</text></g>`;continue}
+  const f=p.id===gs,n=G.get(p.id).n,z=p.on?15:12.5,s_=p.on?12.5:11,mx=2*p.r-10;let t=[n],fs=z;if(tw(n,z)>mx){fs=s_;if(tw(n,s_)>mx){const lim=(mx-6)/s_,sp=n.indexOf(' ');let i=sp>0&&tw(n.slice(0,sp),1)<=lim?sp:0;if(!i){const half=tw(n,1)/2;for(let a=0;i<n.length&&a+wid(n[i])<=Math.min(lim,half+.6);i++)a+=wid(n[i])}t=[n.slice(0,i),cut(n.slice(i).trim(),lim)]}}
+  Ns+=`<g data-n="${E(p.id)}" tabindex="0" role="button" aria-label="${E(n)}"><title>${E(n)}</title><circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="${f?c.f[0]:p.on?c.top[0]:c.bg}" stroke="${near(p.id)?c.big:c.edge}" stroke-width="${near(p.id)?2:1.1}"/>${t.map((x,i)=>`<text x="${p.x}" y="${p.y+fs*.36+(t.length>1?(i?.62:-.62)*fs:0)}" text-anchor="middle" font-size="${fs}" font-weight="700" fill="${f?c.f[1]:near(p.id)?c.ink:c.mut}">${E(x)}</text>`).join('')}</g>`}
+ const mk=(i,col)=>`<marker id="${i}" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="${col}"/></marker>`;
+ const mid=gs?'':`<text x="0" y="-5" text-anchor="middle" font-size="13" fill="${c.mut}" stroke="${c.bg}" stroke-width="5" paint-order="stroke">${N}개 회사가</text><text x="0" y="14" text-anchor="middle" font-size="15" font-weight="700" fill="${c.red}" stroke="${c.bg}" stroke-width="5" paint-order="stroke">${N>2?'순환출자':'상호출자'}</text>`;
+ gbox=[x0-12,y0-12,x1-x0+24,y1-y0+24];return`<svg id="gv" role="img" aria-label="서로 얽힌 지분 고리" viewBox="${gbox.join(' ')}" style="max-width:${Math.round(gbox[2]*(phone()?1.15:1.7))}px;margin:auto"><defs>${mk('kg',gray)}${mk('kb',c.big)}${mk('kh',blue)}</defs>${Ls}${mid}${Ns}${T_}</svg>`}
+function grpDraw(){$('gring').innerHTML=ringSvg();$('gtip').innerHTML=gs?`<b>${E(G.get(gs).n)}</b> 기준입니다. 초록은 이 회사가 가진 지분, 파랑은 이 회사 지분을 가진 곳입니다. <button class="lnk" data-id="${E(gs)}" style="padding:0">구조도 보기</button>`:'선이 굵을수록 지분이 많습니다. 회색은 고리 밖에서 서로 가진 지분입니다. 회사를 누르면 숫자가 나옵니다.'}
+function grpOpen(id){const g=GR=group(id);g.lay=ringLay(g);gs=null;const nm=i=>G.get(i).n,row=(a,b)=>`<div class="gr"><b>${a}</b><span>${b}</span></div>`,S=new Set(g.M),o1=g.own[0],op=[1,.62,.34];
+ const bars=g.M.map(m=>{const a=g.es.filter(e=>e.t===m).sort(big2),h=a.filter(real);return{m,a,h,s:h.reduce((x,e)=>x+e.p,0)}}).sort((a,b)=>b.s-a.s).map(({m,a,h,s})=>`<div class="gc"><div class="gt"><button data-id="${E(m)}">${E(nm(m))}</button><span>그룹 지분<b>${P(s)}</b></span></div><div class="gb">${h.map((e,i)=>`<i style="width:${e.p/Math.max(100,s)*100}%;opacity:${op[Math.min(i,2)]}"></i>`).join('')}</div><div class="gk">${a.map(e=>{const i=h.indexOf(e);return`<span><i style="${i<0?'background:none;border:1px solid var(--mut)':'opacity:'+op[Math.min(i,2)]}"></i>${E(nm(e.s))} <b>${PE(e)}</b></span>`}).join('')}</div></div>`).join('');
+ let h='';if(g.own.length)h+=`<h2>고리 밖 최대주주</h2>`+g.own.map(o=>{let t=o.e.s;const sn=new Set([t]);for(let e;(e=topOf(t))&&!sn.has(e.s);){t=e.s;sn.add(t)}return row(E(nm(o.m)),`${E(nm(o.e.s))}${o.sd?` 외 특관 ${o.sd.ms.length}명 ${P(o.sd.sum)}`:' '+PE(o.e)}${X(o.e)}${t!==o.e.s?`<span class="m">맨 위 ${E(nm(t))}</span>`:''}`)}).join('');
+ const ch=[...g.es,...g.own.map(o=>o.e)].map(e=>[e,chgOf(e)]).filter(x=>x[1]).sort((a,b)=>a[1].f.d<b[1].f.d?1:-1),mv=T.big.filter(b=>S.has(b.i));
+ if(ch.length||mv.length)h+=`<h2>최근 변동</h2><p class="m">지분은 한 달, 최대주주 변경은 60일 안의 공시입니다. 5% 보고는 특별관계자 몫을 합친 비율입니다.</p>`+mv.map(b=>row(E(nm(b.i))+' 최대주주 변경',`${E(b.a||'미기재')}에서 ${E(b.b)}로<span class="m">${DT(b.d)}${b.p!=null?', '+P(b.p):''}</span>`)).join('')+ch.map(([e,c])=>row(`${E(nm(e.s))}의 ${E(nm(e.t))} 지분`,`<span class="${c.d<0?'dn':'up'}">${c.t}</span><span class="m">${DT(c.f.d)}, ${c.b!=null?P(c.b)+'에서 ':''}${P(c.f.v)}${L(c.f.r)}</span>`)).join('');
+ const W_=new Map;for(const m of g.M)for(const s of D.meta[m]?.shared||[])if(S.has(s.id))for(const w of s.who){if(!W_.has(w))W_.set(w,new Set);W_.get(w).add(m).add(s.id)}
+ if(W_.size)h+=`<h2>겹치는 임원</h2>`+[...W_].sort((a,b)=>b[1].size-a[1].size).slice(0,15).map(([w,c])=>row(`<button class="lnk" style="padding:0" data-p="${E(w)}">${E(w)}</button>`,[...c].map(i=>E(nm(i))).join(', '))).join('')+(W_.size>15?`<p class="m">외 ${W_.size-15}명</p>`:'');
+ const nk=new Map(g.M.map(m=>[NK(nm(m)),m])),cb=g.M.flatMap(m=>(D.cb?.[m]||[]).flatMap(c=>c.w.filter(w=>nk.has(NK(w[0]))&&nk.get(NK(w[0]))!==m).map(w=>({m,c,w})))).sort((a,b)=>a.c.d<b.c.d?1:-1);
+ if(cb.length)h+=`<h2>서로 받아 준 CB·증자</h2><p class="m">발행 결정 공시 기준이라 실제 납입 여부는 따로 확인하세요.</p>`+cb.slice(0,12).map(({m,c,w})=>row(`${E(nm(m))} ${E(c.y)}`,`${E(nm(nk.get(NK(w[0]))))} ${E(w[1])}<span class="m">${E(c.d)}${L(c.no)}</span>`)).join('')+(cb.length>12?`<p class="m">외 ${cb.length-12}건</p>`:'');
+ $('grp').innerHTML=`<div class="gh"><button id="gback">구조도로 돌아가기</button><button id="gpng">그림 저장</button><p>${o1?`고리 밖 최대주주는 <b>${E(nm(o1.e.s))}</b> (${E(nm(o1.m))} <b>${o1.sd?P(o1.sd.sum):PE(o1.e)}</b>)${new Set(g.own.map(o=>o.e.s)).size>1?` 등 ${new Set(g.own.map(o=>o.e.s)).size}곳`:''}입니다. `:'고리 밖 최대주주는 수집된 자료에 없습니다. '}고리에 든 회사는 ${g.loop.length}곳${g.M.length>g.loop.length?`, 서로 얽힌 회사는 모두 ${g.M.length}곳`:''}입니다.</p></div><div class="gg${g.M.length>8?' many':''}"><div class="g1"><div id="gring"></div><p class="m" id="gtip" style="margin-top:10px"></p></div><div><h2>회사마다 서로 쥔 지분</h2><p class="m">막대 전체가 100%이고, 색칠된 만큼이 여기 나온 회사들 몫입니다.</p>${bars}</div><div>${h||'<p class="m">겹치는 임원이나 최근 변동이 없습니다.</p>'}</div></div>`;
+ tab(4);grpDraw();$('grp').scrollTop=0;scrollTo(0,0)}
+const gAct=t=>{const g=t.closest?.('#gv g');if(g){if(g.dataset.go)go(g.dataset.go);else{gs=gs===g.dataset.n?null:g.dataset.n;grpDraw()}return}if(t.closest?.('#gv')&&gs){gs=null;grpDraw()}};
+$('grp').onclick=e=>{const b=e.target.closest('button');if(!b)return gAct(e.target);if(b.id==='gback'){tab(1);draw()}else if(b.id==='gpng')savePng($('gv'),gbox,'_그룹보기');else if(b.dataset.id)go(b.dataset.id);else if(b.dataset.p)people(b.dataset.p)};
+$('grp').onkeydown=e=>{if((e.key==='Enter'||e.key===' ')&&e.target.closest('#gv g')){e.preventDefault();gAct(e.target)}};$('grpb').onclick=()=>grpOpen(cur);
 $('t1').onclick=()=>{tab(1);if(cur)draw()};$('t2').onclick=()=>{tab(2);if(!$('out').innerHTML)$('multi').click()};
 $('t3').onclick=()=>{tab(3);if(!$('ovl').innerHTML)ov()};
 const FIN=/은행|증권|캐피탈|보험|화재|생명|카드|금고|거래소|국민연금|자산운용|투자운용|자산신탁|투자신탁|금융지주|금융투자|모태펀드|여신|대부|리드코프|미래에셋대우|시큐리티|모건/,GEN=/확인\s*필요|^(기타|개인|특수관계|공동보유|보고자|본인|상동|해당|소액|자기주식|자사주|우리사주|미정|없음|합계|발행회사|임원|직원|주주|채권자|채무자|매수인|매도인|양수인|양도인|투자자|조합원|최대주주|대표)|개인$|특수관계|^LLC$|\d+인$|외\s*\d+/;
@@ -1349,7 +1421,7 @@ function ovin(g){const near=og.filter(x=>x!==g).map(x=>[x,[...x.cs.keys()].filte
 $('ovl').addEventListener('toggle',e=>{const d=e.target,k=d.dataset?.k;if(k&&d.open){const b=d.querySelector('.in');if(!b.innerHTML)b.innerHTML=ovin(omap.get(k))}},true);
 $('ovl').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.p)people(b.dataset.p);else if(b.dataset.j){const t=[...$('ovl').children].find(x=>x.dataset.k===b.dataset.j);if(t){t.open=true;t.scrollIntoView({block:'start'})}else people(omap.get(b.dataset.j).name)}};
 $('os').onclick=e=>{const b=e.target.closest('button');if(!b)return;ok=b.dataset.k;[...$('os').children].forEach(x=>x.setAttribute('aria-pressed',x===b));ov()};$('oy').onchange=$('of').onchange=ov;
-$('back').onclick=()=>go(hist.pop(),1);$('th').onchange=$('dp').onchange=()=>{open.clear();draw()};$('fit').onclick=fit;$('zi').onclick=()=>zoom(1.25);$('zo').onclick=()=>zoom(.8);
+$('back').onclick=()=>go(hist.pop(),1);$('th').onchange=$('dp').onchange=()=>{open.clear();draw();side()};if(phone())$('dp').value='1';$('fit').onclick=fit;$('zi').onclick=()=>zoom(1.25);$('zo').onclick=()=>zoom(.8);
 $('side').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.id)go(b.dataset.id);else if(b.dataset.co)people(b.dataset.co,1);else if(b.dataset.p)people(b.dataset.p)};
 const V=$('v'),pt=new Map;let moved=0,hitEl=null;
 const act=t=>{const g=t?.closest?.('g[data-id],g[data-more],g[data-fold]');if(!g)return;if(g.dataset.fold){open.delete(g.dataset.fold);draw();return}if(g.dataset.more){open.add(g.dataset.more);draw()}else go(g.dataset.id)};
@@ -1359,8 +1431,9 @@ V.onpointermove=e=>{const o=pt.get(e.pointerId);if(!o)return;const r=V.getBoundi
 V.onpointerup=e=>{pt.delete(e.pointerId);if(!pt.size){V.classList.remove('drag');if(moved<6)act(hitEl)}};V.onpointercancel=e=>{pt.delete(e.pointerId)};
 V.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();act(e.target)}};
 V.addEventListener('wheel',e=>{e.preventDefault();const r=V.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0015),e.clientX-r.left,e.clientY-r.top)},{passive:false});
-$('png').onclick=()=>{const s=V.cloneNode(true),[x,y,w,h]=box,c=pal();s.setAttribute('viewBox',box.join(' '));s.setAttribute('width',w*2);s.setAttribute('height',h*2);s.setAttribute('xmlns','http://www.w3.org/2000/svg');s.setAttribute('font-family','Noto Sans KR,Malgun Gothic,Apple SD Gothic Neo,sans-serif');s.insertAdjacentHTML('afterbegin',`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c.bg}"/>`);
- const im=new Image;im.onload=()=>{const k=document.createElement('canvas');k.width=w*2;k.height=h*2;k.getContext('2d').drawImage(im,0,0);const a=document.createElement('a');a.download=G.get(cur).n.replace(/[^0-9A-Za-z가-힣]/g,'')+'_지분구조.png';a.href=k.toDataURL('image/png');a.click()};im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(s))};
+function savePng(el,box,nm){const s=el.cloneNode(true),[x,y,w,h]=box,c=pal();s.removeAttribute('style');s.setAttribute('viewBox',box.join(' '));s.setAttribute('width',w*2);s.setAttribute('height',h*2);s.setAttribute('xmlns','http://www.w3.org/2000/svg');s.setAttribute('font-family','Noto Sans KR,Malgun Gothic,Apple SD Gothic Neo,sans-serif');s.insertAdjacentHTML('afterbegin',`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c.bg}"/>`);
+ const im=new Image;im.onload=()=>{const k=document.createElement('canvas');k.width=w*2;k.height=h*2;k.getContext('2d').drawImage(im,0,0);const a=document.createElement('a');a.download=G.get(cur).n.replace(/[^0-9A-Za-z가-힣]/g,'')+nm+'.png';a.href=k.toDataURL('image/png');a.click()};im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(s))}
+$('png').onclick=()=>savePng(V,box,'_지분구조');
 const cos=p=>new Set([...p.jobs,...(p.roles||[])].map(j=>j.co)).size;
 const role=j=>`<div class="c"><b>${E(j.co)}</b>${J([j.role,j.detail])}<div class="m">${E(j.from===j.to?j.from:j.from+' ~ '+j.to)} ${j.src||'5% 보고'}에 기재${L(j.no)}</div></div>`;
 const roles=a=>!a?.length?'':a.slice(0,6).map(role).join('')+(a.length>6?`<details><summary>기록 ${a.length-6}건 더 보기</summary>${a.slice(6).map(role).join('')}</details>`:'');
@@ -1375,7 +1448,7 @@ $('q').oninput=()=>{const q=Q($('q').value);if(!q){$('sug').innerHTML='';return}
 $('sug').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('sug').innerHTML='';b.dataset.id?go(b.dataset.id):people(b.dataset.p)};
 $('q').onkeydown=e=>{if(e.key==='Enter')$('sug').querySelector('button')?.click();if(e.key==='Escape')$('sug').innerHTML=''};
 document.addEventListener('click',e=>{if(!e.target.closest('.s'))$('sug').innerHTML=''});
-dark.addEventListener('change',()=>draw(1));addEventListener('resize',()=>{if(!$('map').hidden&&cur)fit()});
+dark.addEventListener('change',()=>{if(cur)draw(1);if(!$('grp').hidden)grpDraw()});addEventListener('resize',()=>{if(!$('map').hidden&&cur)fit()});
 const T=D.T,DT=d=>+d.slice(5,7)+'.'+(+d.slice(8,10));let days=7;
 $('t0').onclick=()=>tab(0);
 $('chg').innerHTML=!T.big.length?'<p class="m">최근 60일 안에 확인된 변경이 없습니다.</p>':['<div class="row th"><span>날짜</span><span>회사</span><span>이전 최대주주</span><span>새 최대주주</span><span class="num">지분율</span><span>바뀐 이유</span></div>'].concat(T.big.map(x=>`<button class="row" data-id="${E(x.i)}"><span class="m dt">${DT(x.d)}</span><b class="co">${E(G.get(x.i).n)}</b><span class="was">${E(x.a)}</span><b class="now">${E(x.b)}</b><span class="num">${P(x.p)}</span><span class="m">${E(x.y)}</span></button>`)).join('');
