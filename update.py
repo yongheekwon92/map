@@ -12,6 +12,13 @@ if len(VIEW) < 12: raise SystemExit("Secrets의 VIEW_PASSWORD는 12자 이상이
 
 try: MY = json.loads(os.environ.get("MY_LIST", ""))
 except ValueError: raise SystemExit("Secrets의 MY_LIST를 읽지 못했습니다. 파일 내용을 처음부터 끝까지 복사했는지 확인하세요.") from None
+if os.path.exists("list_more.enc"):     # 나중에 더한 회사: 이름이 드러나지 않게 잠가 저장소에 둔 목록. 열쇠는 PAGE_PASSWORD로 풂
+    import subprocess, tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for c in (["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-pass", "env:PAGE_PASSWORD", "-in", "list_key.enc", "-out", tmp + "/k"],
+                  ["cms", "-decrypt", "-binary", "-inform", "DER", "-in", "list_more.enc", "-inkey", tmp + "/k", "-recip", "list_pub.pem", "-out", tmp + "/m"]):
+            if subprocess.run(["openssl", *c], capture_output=True).returncode: raise SystemExit("잠가 둔 회사 목록을 열지 못했습니다. 화면은 이전 것을 그대로 둡니다.")
+        MY["more"] = MY.get("more", []) + json.load(open(tmp + "/m", encoding="utf-8"))
 COMPANIES = [tuple(x) for x in MY["companies"]]
 HELPERS = [tuple(x) for x in MY["helpers"]]
 _old = {c for _, c in COMPANIES}; _help = {c for _, c in HELPERS}
