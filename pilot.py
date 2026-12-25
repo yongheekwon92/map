@@ -34,7 +34,42 @@ if cap:
     B = [(0, 1), (1, 3), (3, 5), (5, 10), (10, 10 ** 9)]; cnt = lambda S: ", ".join(f"{lo}~{hi if hi < 99 else ''}천억 {sum(lo * 10 ** 11 <= won(main[c]) < hi * 10 ** 11 for c in S)}" for lo, hi in B)
     print("CAP 구간 전체:", cnt(main)); print("CAP 구간 지도:", cnt(ours & set(main))); print("CAP 구간 코스피:", cnt([c for c in main if main[c]["mrktCtg"] == "KOSPI"]))
     print(f"CAP 지도 {len(ours)}곳 중 1조 이하 {len(ours & small)}곳, 1조 초과 {len((ours & set(main)) - small)}곳, 시세 없음 {len(ours - set(main))}곳")
-if os.environ.get("ONLY") == "cap": raise SystemExit
+# 확장 후보: 최근 2년 공시를 회사별로 세어 점수를 매기고 구간별 회사 수만 남김 (회사 이름은 적지 않음)
+def score():
+    import requests, datetime, time, re
+    KIND = [("변경", r"^최대주주변경$", "I", 3, 4), ("매각", r"^최대주주변경을?수반하는주식양수도계약체결", "I", 3, 2), ("담보", r"^최대주주변경을?수반하는주식담보제공계약체결", "I", 2, 2),
+            ("CB", r"전환사채권?발행결정", "B", 1.5, 5), ("BW", r"신주인수권부사채권?발행결정", "B", 1.5, 3), ("EB", r"교환사채권?발행결정", "B", 1, 3), ("증자", r"유(?:상증자|무상증자)결정", "B", 1, 5)]
+    end = datetime.date(2026, 12, 24); day = datetime.date(2024, 12, 25); hit, calls = {}, 0
+    while day <= end:
+        to = min(day + datetime.timedelta(days=29), end)
+        for ty in ("B", "I"):
+            for cls in ("Y", "K"):
+                page = total = 1
+                while page <= total:
+                    j = None
+                    for n in range(6):
+                        try: j = requests.get("https://opendart.fss.or.kr/api/list.json", params=dict(crtfc_key=os.environ["DART_KEY"], bgn_de=f"{day:%Y%m%d}", end_de=f"{to:%Y%m%d}", last_reprt_at="Y", pblntf_ty=ty, corp_cls=cls, page_no=page, page_count=100), timeout=(15, 60)).json(); break
+                        except Exception: time.sleep(4 + 4 * n)
+                    calls += 1
+                    if not j or j.get("status") not in ("000", "013"): print("SCORE 멈춤", day, ty, cls, page, j and j.get("status")); return {}
+                    total = int(j.get("total_page") or 0)
+                    for r in j.get("list") or []:
+                        nm = re.sub(r"\[[^\]]*\]|\s", "", r["report_nm"])
+                        for k, p, t, w, cap_ in KIND:
+                            if t == ty and re.search(p, nm) and "철" not in (r.get("rm") or ""): hit.setdefault(r["stock_code"], {}).setdefault(k, set()).add(r["rcept_no"]); break
+                    page += 1; time.sleep(.08)
+        day = to + datetime.timedelta(days=1)
+    print("SCORE 조회", calls, "회사", len(hit), "공시", sum(len(v) for d in hit.values() for v in d.values()))
+    return {c: (sum(min(len(d.get(k, ())), m) * w for k, _, _, w, m in KIND), d) for c, d in hit.items()}
+if os.environ.get("ONLY") == "score" and cap:
+    sc = {c: v for c, v in score().items() if c in main and won(main[c]) <= 10 ** 12 and "리츠" not in main[c]["itmsNm"]}; new = {c: v for c, v in sc.items() if c not in ours}
+    ctl = lambda d: any(k in d for k in ("변경", "매각", "담보"))
+    print(f"SCORE 1조 이하 후보 {len(sc)}곳, 지도에 있는 곳 {len(set(sc) & ours)}, 6.5점 이상 {sum(v[0] >= 6.5 for v in sc.values())}곳 가운데 지도에 있는 곳 {sum(v[0] >= 6.5 and c in ours for c, v in sc.items())}")
+    for lo in (6.5, 6, 5, 4.5, 4, 3, 2, 1):
+        s = [c for c, v in new.items() if v[0] >= lo]
+        print(f"SCORE {lo}점 이상 새 회사 {len(s)}곳, 경영권 공시 있음 {sum(ctl(new[c][1]) for c in s)}, 1천억 미만 {sum(won(main[c]) < 10 ** 11 for c in s)}, 1~3천억 {sum(10 ** 11 <= won(main[c]) < 3 * 10 ** 11 for c in s)}, 경영권 공시 있고 3천억 미만 {sum(ctl(new[c][1]) and won(main[c]) < 3 * 10 ** 11 for c in s)}")
+    print("SCORE 경영권 공시 있는 새 회사 전체", sum(ctl(v[1]) for v in new.values()), "증자만 있는 곳", sum(set(v[1]) == {"증자"} for v in new.values()))
+if os.environ.get("ONLY"): raise SystemExit
 src = open("update.py", encoding="utf-8").read(); k = "START, DAY_CAP, TIME_CAP = time.time(), 15000, 4 * 3600"; assert src.count(k) == 1
 exec(compile(src.replace(k, "START, DAY_CAP, TIME_CAP = time.time(), 0, 0"), "update.py", "exec"))
 code = {n["id"]: n.get("code") for n in data["nodes"]}; mine = sorted({c for _, c in COMPANIES}); no = lambda t: mine.index(code[t]) if code.get(t) in mine else -1
