@@ -856,12 +856,24 @@ MANUAL = MY["manual"]
 listed_by = {norm(a): c for a, c, _ in listed}
 canon = {norm(corp_name(by_code[c][0])): norm(n) for n, c in targets.values()}   # 사명이 바뀐 회사도 같은 곳으로
 canon.update(MY["alias"])
+# 영문 약자를 한글로 읽은 표기(예: AB전자, 에이비전자)는 같은 회사로 봄. 상장사 이름이 있으면 그 이름을 씀
+ABC = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트".split()))
+read = lambda k: re.sub(r"[A-Z]+", lambda m: "".join(ABC[c] for c in m[0]) if len(m[0]) < 5 else m[0], k)
+sound, same_sound = {}, set()
+for a, b in [(k, k) for k in listed_by] + list(canon.items()):
+    if sound.setdefault(read(a), b) != b and canon.get(sound[read(a)], sound[read(a)]) != canon.get(b, b): same_sound.add(read(a))      # 소리가 같은 상장사가 둘이면 합치지 않음
+listed_name = {norm(a): a for a, _, _ in listed}; listed_name.update({norm(n): n for n, _ in targets.values()})
+def key_of(k):
+    k = canon.get(k, k); q = read(k)
+    if not k or k in listed_by or q in same_sound: return k
+    k = sound.get(q, k) if len(q) >= 3 and (q in sound) else sound.setdefault(q, k) if len(q) >= 5 else k
+    return canon.get(k, k)
 kor = {}                                # 5% 보고 본문에는 영문, 제출인란에는 한글로 적힌 법인은 한글 이름 하나로
 for r in good:
     en, ko = corp_name((r["p"] or {}).get("name")), corp_name(need[r["no"]]["flr_nm"])
     if en and ko and re.search(r"[A-Za-z]{3}", en) and not re.search(r"[가-힣]", en) and len(re.findall(r"[가-힣]", ko)) >= 4 and "개인" not in (r["p"]["type"] or "") and not re.search(r"법무법인|회계법인|법률사무소", ko):
         canon.setdefault(norm(en), canon.get(norm(ko), norm(ko))); kor[canon[norm(en)]] = ko
-lar = {canon.get(k, k): v for k, v in lar.items()}; parts = {canon.get(k, k): v for k, v in parts.items()}
+lar = {key_of(k): v for k, v in lar.items()}; parts = {key_of(k): v for k, v in parts.items()}
 exec_birth = {}
 for p in people.values():
     for j in p["jobs"]:
@@ -874,7 +886,7 @@ def node(raw, company="", relate="", b=""):
         b = b or (next(iter(have)) if len(have) == 1 else "")
         i = f"p:{n}:{b}" if b else f"p:{n}@{company}"
         nodes.setdefault(i, dict(id=i, n=n, k="person")); return i
-    n = corp_name(raw); k = norm(n); k = canon.get(k, k); n = kor.get(k, n)
+    n = corp_name(raw); k = key_of(norm(n)); n = listed_name.get(k) or kor.get(k, n)
     if not k: return None
     kind = "listed" if k in listed_by else "fund" if re.search(r"조합|펀드|사모|신탁|제\s*\d+\s*호", n) else "corp"
     nodes.setdefault(k, dict(id=k, n=n, k=kind, code=listed_by.get(k, ""))); return k
@@ -1401,10 +1413,10 @@ $('grp').onkeydown=e=>{if((e.key==='Enter'||e.key===' ')&&e.target.closest('#gv 
 $('t1').onclick=()=>{tab(1);if(cur)draw()};$('t2').onclick=()=>{tab(2);if(!$('out').innerHTML)$('multi').click()};
 $('t3').onclick=()=>{tab(3);if(!$('ovl').innerHTML)ov()};
 const FIN=/은행|증권|캐피탈|보험|화재|생명|카드|금고|거래소|국민연금|자산운용|투자운용|자산신탁|투자신탁|금융지주|금융투자|모태펀드|여신|대부|리드코프|미래에셋대우|시큐리티|모건/,GEN=/확인\s*필요|^(기타|개인|특수관계|공동보유|보고자|본인|상동|해당|소액|자기주식|자사주|우리사주|미정|없음|합계|발행회사|임원|직원|주주|채권자|채무자|매수인|매도인|양수인|양도인|투자자|조합원|최대주주|대표)|개인$|특수관계|^LLC$|\d+인$|외\s*\d+/;
-const NK=s=>Q(String(s).replace(/\([^)]*\)?|㈜|주식회사/g,'')).replace(/^더블유/,'W').replace(/^케이비/,'KB').replace(/^엔에이치/,'NH').replace(/^아이비케이/,'IBK');
+const N0=s=>Q(String(s).replace(/\([^)]*\)?|㈜|주식회사/g,'')),ABC='에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트'.split(' '),NK=s=>N0(s).replace(/[A-Z]+/g,m=>m.length<5?[...m].map(c=>ABC[c.charCodeAt(0)-65]).join(''):m);
 const YR=s=>Math.max(0,...(String(s).match(/20\d\d-\d\d-\d\d|20\d\d/g)||[]).map(x=>x.length>4?+x.slice(0,4)+(+x.slice(5,7)-1)/12+(+x.slice(8)-1)/365:+x+.99));
 const OV=(()=>{const pn=new Set([...D.people.map(p=>NK(p.name)),...D.nodes.filter(n=>n.k==='person').map(n=>NK(n.n))]),cn=new Set(D.nodes.filter(n=>n.k!=='person').map(n=>NK(n.n))),R=[];
- const isP=n=>{const k=NK(n);return (pn.has(k)&&!cn.has(k))||(pn.has(k)||!cn.has(k))&&(/^[김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민진나지엄채원천방공현함변염여추도소석선설마길연위표명기반라왕금옥육인맹제모탁국어은편용][가-힣]{2}$/.test(k))};
+ const isP=n=>{const k=NK(n);return (pn.has(k)&&!cn.has(k))||(pn.has(k)||!cn.has(k))&&(/^[김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민진나지엄채원천방공현함변염여추도소석선설마길연위표명기반라왕금옥육인맹제모탁국어은편용][가-힣]{2}$/.test(N0(n)))};
  const add=(o)=>{if(!o.co||NK(o.name)===NK(o.co)||GEN.test(o.name)||NK(o.name).length<2)return;o.y=YR(o.when);o.buy=/인수자$/.test(o.what);o.lend=/담보 계약|자금 대여/.test(o.what);o.fin=FIN.test(o.name+' '+o.what+' '+(o.why||''));R.push(o)};
  for(const p of D.people){for(const j of p.jobs)add({name:p.name,birth:p.birth,per:1,co:j.co,what:j.pos,why:j.duty,when:(j.from===j.to?j.from:j.from+' ~ '+j.to)+' 기재',no:j.no,job:1});for(const j of p.roles||[])add({name:p.name,birth:p.birth,per:1,co:j.co,what:j.role,why:j.detail,when:(j.from===j.to?j.from:j.from+' ~ '+j.to)+' '+(j.src||'5% 보고'),no:j.no,amt:j.amt})}
  for(const h of D.holders)add({name:h.name,per:isP(h.name)?1:0,co:h.co,what:h.kind,why:h.detail,when:h.when,no:h.no,amt:h.amt});return R})();
