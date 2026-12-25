@@ -28,7 +28,10 @@ if cap:
     main = {c: i for c, i in cap.items() if i["mrktCtg"] != "KONEX" and c.endswith("0") and "스팩" not in i["itmsNm"]}
     won = lambda i: int(i["mrktTotAmt"]); small = {c for c, i in main.items() if won(i) <= 10 ** 12}
     print(f"CAP 코스피·코스닥 보통주(스팩 제외) {len(main)}곳, 1조 이하 {len(small)}곳, 5천억 이하 {sum(won(i) <= 5 * 10 ** 11 for i in main.values())}곳, 1천억 이하 {sum(won(i) <= 10 ** 11 for i in main.values())}곳")
+    B = [(0, 1), (1, 3), (3, 5), (5, 10), (10, 10 ** 9)]; cnt = lambda S: ", ".join(f"{lo}~{hi if hi < 99 else ''}천억 {sum(lo * 10 ** 11 <= won(main[c]) < hi * 10 ** 11 for c in S)}" for lo, hi in B)
+    print("CAP 구간 전체:", cnt(main)); print("CAP 구간 지도:", cnt(ours & set(main))); print("CAP 구간 코스피:", cnt([c for c in main if main[c]["mrktCtg"] == "KOSPI"]))
     print(f"CAP 지도 {len(ours)}곳 중 1조 이하 {len(ours & small)}곳, 1조 초과 {len((ours & set(main)) - small)}곳, 시세 없음 {len(ours - set(main))}곳")
+if os.environ.get("ONLY") == "cap": raise SystemExit
 src = open("update.py", encoding="utf-8").read(); k = "START, DAY_CAP, TIME_CAP = time.time(), 15000, 4 * 3600"; assert src.count(k) == 1
 exec(compile(src.replace(k, "START, DAY_CAP, TIME_CAP = time.time(), 0, 0"), "update.py", "exec"))
 code = {n["id"]: n.get("code") for n in data["nodes"]}; mine = sorted({c for _, c in COMPANIES}); no = lambda t: mine.index(code[t]) if code.get(t) in mine else -1

@@ -1,6 +1,6 @@
 name: 점검
 on:
-  workflow_dispatch:
+  workflow_dispatch: { inputs: { only: { default: "" } } }
   push: { branches: [main], paths: [pilot.py, .github/workflows/pilot.yml] }
 permissions: { contents: read }
 jobs:
@@ -12,6 +12,7 @@ jobs:
       PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
       MY_LIST: ${{ secrets.MY_LIST }}
       DATA_KEY: ${{ secrets.DATA_KEY }}
+      ONLY: ${{ inputs.only }}
       PYTHONUNBUFFERED: "1"
       ONE: "6df95bd00863"
     steps:
