@@ -2,7 +2,7 @@
 import hashlib, os
 # 시가총액: 공공데이터포털(금융위원회 주식시세정보)에서 가장 최근 거래일의 전 종목을 받아 스몰캡이 몇 곳인지 셈. 숫자만 남김
 def market():
-    import requests, datetime, urllib.parse
+    import requests, datetime, time, urllib.parse
     key = urllib.parse.unquote(os.environ.get("DATA_KEY", "").strip())
     if not key: print("CAP 키 없음"); return {}
     for v in ("V3", "V2"):
@@ -10,8 +10,11 @@ def market():
         for back in range(1, 12):
             d = (datetime.date.today() - datetime.timedelta(days=back)).strftime("%Y%m%d"); items, page, total = [], 1, 1
             while len(items) < total and page < 9:
-                try: r = requests.get(url, params=dict(serviceKey=key, numOfRows=1000, pageNo=page, resultType="json", basDt=d), timeout=60)
-                except Exception as e: print("CAP", v, d, type(e).__name__); break
+                r = None
+                for n in range(6):           # 접속이 자주 끊겨 쉬었다 다시 시도
+                    try: r = requests.get(url, params=dict(serviceKey=key, numOfRows=1000, pageNo=page, resultType="json", basDt=d), timeout=(15, 60)); break
+                    except Exception as e: print("CAP", v, d, type(e).__name__); time.sleep(5 + 5 * n)
+                if r is None: break
                 try: b = r.json()["response"]["body"]
                 except Exception:
                     t = r.text.replace(key, "*").replace(urllib.parse.quote(key, safe=""), "*"); print("CAP", v, d, r.status_code, " ".join(t.split())[:160]); break
