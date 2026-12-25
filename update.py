@@ -1271,7 +1271,7 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 <div class="leg" id="leg"></div><div class="zoom"><button id="zo" aria-label="축소">−</button><button id="zi" aria-label="확대">＋</button><button id="fit">맞춤</button></div></div><aside id="side"></aside></main>
 <main id="grp" hidden></main>
 <main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 이름만 같으면 따로 두고 ‘동일인 확인 필요’로 표시했습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
-<main id="ov" hidden><div><div class="ob"><div class="seg" id="os"><button data-k="p" aria-pressed="true">확인된 인물</button><button data-k="n" aria-pressed="false">이름만 같은 인물</button><button data-k="c" aria-pressed="false">조합·법인</button><button data-k="b" aria-pressed="false">CB·증자 인수자</button><button data-k="m" aria-pressed="false">담보권자·전주</button></div>
+<main id="ov" hidden><div><div class="ob"><div class="seg" id="os"><button data-k="p" aria-pressed="true">확인된 인물</button><button data-k="n" aria-pressed="false">이름만 같은 인물</button><button data-k="c" aria-pressed="false">조합·법인</button><button data-k="b" aria-pressed="false">메자닌/증자 인수자</button><button data-k="m" aria-pressed="false">담보권자·전주</button></div>
 <select id="oy" aria-label="기간"><option value="0">전체 기간</option><option value="10" selected>최근 10년</option><option value="3">최근 3년</option><option value="1">최근 1년</option></select><label id="ofl"><input type="checkbox" id="of" checked> 금융사 관련 기록 빼기</label></div><p class="m" id="on"></p><div id="ovl"></div></div></main>
 <script id="d" type="application/json">__DATA__</script>
 <script>
@@ -1341,7 +1341,7 @@ function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>
  if(xs.length)h+=`<details class="note"><summary>그림에서 뺀 서로의 지분 ${xs.length}건</summary><div class="m">그림에 나온 회사끼리 갖고 있는 지분입니다. 선이 겹쳐 읽기 어려워 표로 옮겼습니다.</div>${xs.map(e=>`<div class="r"><b>${E(G.get(e.s).n)}</b><span>${PE(e)}</span><div class="m">${E(G.get(e.t).n)} 지분${X(e)}</div></div>`).join('')}</details>`;
  if(n.i.length)h+=`<h3>주주 ${n.i.length}</h3>`+(sd?`<details class="sd"><summary><span>${E(G.get(main.s).n)} 외 특관 ${sd.ms.length}명</span><b>${P(sd.sum)}</b></summary>${list([main,...sd.ms],1)}</details>`+list(n.i.filter(e=>e!==main&&!sd.ms.includes(e)),1):list(n.i,1));if(n.o.length)h+=`<h3>${n.k==='person'?'보유 지분':'출자한 곳'} ${n.o.length}</h3>`+list(n.o,0);
  const cb=D.cb?.[cur];if(cb){const one=c=>`<div class="r"><b>${E(c.y)}</b><span>${E(c.t)}</span><div class="m">${E(c.d)} 결정${c.pay?', 납입 예정 '+E(c.pay):''}${c.fx?', '+E(c.fx)+' 정정본':''}${L(c.no)}${c.ask?'<br><b style="color:var(--up)">철회·취소 언급 있음, 확인 필요</b>':''}${c.w.slice(0,20).map(w=>`<br><button data-p="${E(w[0])}" style="font-weight:600">${E(w[0])}</button> ${J([w[1],w[2]])}`).join('')}${c.w.length>20?`<br>외 ${c.w.length-20}곳`:''}</div></div>`;
-  h+=`<h3>CB·증자 인수자 ${cb.length}건</h3><p class="m" style="margin:0 0 6px">발행 결정 공시 기준입니다. 실제 납입 여부는 따로 확인하세요.</p>`+cb.slice(0,4).map(one).join('')+(cb.length>4?`<details><summary>${cb.length-4}건 더 보기</summary>${cb.slice(4).map(one).join('')}</details>`:'')}
+  h+=`<h3>메자닌/증자 인수자 ${cb.length}건</h3><p class="m" style="margin:0 0 6px">발행 결정 공시 기준입니다. 실제 납입 여부는 따로 확인하세요.</p>`+cb.slice(0,4).map(one).join('')+(cb.length>4?`<details><summary>${cb.length-4}건 더 보기</summary>${cb.slice(4).map(one).join('')}</details>`:'')}
  if(co?.shared?.length)h+=`<h3>임원이 겹치는 회사</h3>`+co.shared.map(s=>`<div class="r"><button data-id="${E(s.id)}">${E(s.n)}</button><span></span><div class="m">${s.who.map(E).join(', ')}</div></div>`).join('');
  if(co)h+=`<p><button class="lnk" data-co="${E(n.n)}">이 회사 임원 보기</button></p>`;else if(n.k!=='person')h+=`<p class="m">${[...n.i,...n.o].some(e=>e.add)?'이 회사는 공시와 보도로 일부 관계만 보완했습니다. 빠진 주주나 출자가 있을 수 있습니다.':'이 법인의 주주와 출자 현황은 따로 수집하지 않았습니다. 수집한 회사의 공시에 나온 관계만 보입니다.'}</p>`;
  if(n.k==='person'){const at=n.id.split('@')[1],same=D.people.filter(p=>Q(p.name)===Q(n.n)),mine=same.filter(p=>p.birth?n.id.endsWith(':'+p.birth):at&&[...p.jobs,...(p.roles||[])].some(j=>Q(j.co+(j.role||'')).includes(Q(at)))),rs=mine.flatMap(p=>[...(p.roles||[]),...p.jobs.map(j=>({co:j.co,role:j.pos,detail:j.duty,from:j.from,no:j.no,job:1}))]);
@@ -1404,7 +1404,7 @@ function grpOpen(id){const g=GR=group(id);g.lay=ringLay(g);gs=null;const nm=i=>G
  const W_=new Map;for(const m of g.M)for(const s of D.meta[m]?.shared||[])if(S.has(s.id))for(const w of s.who){if(!W_.has(w))W_.set(w,new Set);W_.get(w).add(m).add(s.id)}
  if(W_.size)h+=`<h2>겹치는 임원</h2>`+[...W_].sort((a,b)=>b[1].size-a[1].size).slice(0,15).map(([w,c])=>row(`<button class="lnk" style="padding:0" data-p="${E(w)}">${E(w)}</button>`,[...c].map(i=>E(nm(i))).join(', '))).join('')+(W_.size>15?`<p class="m">외 ${W_.size-15}명</p>`:'');
  const nk=new Map(g.M.map(m=>[NK(nm(m)),m])),cb=g.M.flatMap(m=>(D.cb?.[m]||[]).flatMap(c=>c.w.filter(w=>nk.has(NK(w[0]))&&nk.get(NK(w[0]))!==m).map(w=>({m,c,w})))).sort((a,b)=>a.c.d<b.c.d?1:-1);
- if(cb.length)h+=`<h2>서로 받아 준 CB·증자</h2><p class="m">발행 결정 공시 기준이라 실제 납입 여부는 따로 확인하세요.</p>`+cb.slice(0,12).map(({m,c,w})=>row(`${E(nm(m))} ${E(c.y)}`,`${E(nm(nk.get(NK(w[0]))))} ${E(w[1])}<span class="m">${E(c.d)}${L(c.no)}</span>`)).join('')+(cb.length>12?`<p class="m">외 ${cb.length-12}건</p>`:'');
+ if(cb.length)h+=`<h2>서로 받아 준 메자닌/증자</h2><p class="m">발행 결정 공시 기준이라 실제 납입 여부는 따로 확인하세요.</p>`+cb.slice(0,12).map(({m,c,w})=>row(`${E(nm(m))} ${E(c.y)}`,`${E(nm(nk.get(NK(w[0]))))} ${E(w[1])}<span class="m">${E(c.d)}${L(c.no)}</span>`)).join('')+(cb.length>12?`<p class="m">외 ${cb.length-12}건</p>`:'');
  $('grp').innerHTML=`<div class="gh"><button id="gback">구조도로 돌아가기</button><button id="gpng">그림 저장</button><p>${o1?`고리 밖 최대주주는 <b>${E(nm(o1.e.s))}</b> (${E(nm(o1.m))} <b>${o1.sd?P(o1.sd.sum):PE(o1.e)}</b>)${new Set(g.own.map(o=>o.e.s)).size>1?` 등 ${new Set(g.own.map(o=>o.e.s)).size}곳`:''}입니다. `:'고리 밖 최대주주는 수집된 자료에 없습니다. '}고리에 든 회사는 ${g.loop.length}곳${g.M.length>g.loop.length?`, 서로 얽힌 회사는 모두 ${g.M.length}곳`:''}입니다.</p></div><div class="gg${g.M.length>8?' many':''}"><div class="g1"><div id="gring"></div><p class="m" id="gtip" style="margin-top:10px"></p></div><div><h2>회사마다 서로 쥔 지분</h2><p class="m">막대 전체가 100%이고, 색칠된 만큼이 여기 나온 회사들 몫입니다.</p>${bars}</div><div>${h||'<p class="m">겹치는 임원이나 최근 변동이 없습니다.</p>'}</div></div>`;
  tab(4);grpDraw();$('grp').scrollTop=0;scrollTo(0,0)}
 const gAct=t=>{const g=t.closest?.('#gv g');if(g){if(g.dataset.go)go(g.dataset.go);else{gs=gs===g.dataset.n?null:g.dataset.n;grpDraw()}return}if(t.closest?.('#gv')&&gs){gs=null;grpDraw()}};
@@ -1480,14 +1480,14 @@ with open(html_file, "w", encoding="utf-8") as f:
     f.write(PAGE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")))
 bad = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 with pd.ExcelWriter(xlsx_file) as w:
-    for title, df in [("최대주주판정", pd.DataFrame(verdict).astype(object).fillna("").astype(str)), ("본문인물", pd.DataFrame(found).drop_duplicates()), ("임원", execs), ("최대주주", holders), ("최대주주변동", changes), ("5%보고", bigs), ("CB·증자 인수자", pd.DataFrame(cb_rows)), ("타법인출자", invs)]:
+    for title, df in [("최대주주판정", pd.DataFrame(verdict).astype(object).fillna("").astype(str)), ("본문인물", pd.DataFrame(found).drop_duplicates()), ("임원", execs), ("최대주주", holders), ("최대주주변동", changes), ("5%보고", bigs), ("메자닌 증자 인수자", pd.DataFrame(cb_rows)), ("타법인출자", invs)]:
         df.apply(lambda c: c.map(lambda v: bad.sub("", str(v)))).to_excel(w, sheet_name=title, index=False)
 import shutil
 for f in (html_file, xlsx_file): shutil.copy(f, SAVE)
 print(f"손으로 넣은 관계 {len(hand)}건: 공시 원문으로 연결 {len(hand) - len(web)}건, 공시를 찾지 못해 보도로 남은 것 {len(web)}건")
 for e in web: print(f"  공시 미확인: {nodes[e['s']]['n']} → {nodes[e['t']]['n']} {e['p']}%")
 body_only = sum(1 for p in people.values() if not p["jobs"])
-print(f"완성: 회사·주주 {len(nodes)}곳, 지분 관계 {len(edges)}건, 인물 {len(people)}명(이 가운데 공시 본문에서 새로 찾은 인물 {body_only}명), 5% 보고 {len(good)}건, CB·증자 {len(issue)}건(철회·취소로 뺀 것 {lost}건)")
+print(f"완성: 회사·주주 {len(nodes)}곳, 지분 관계 {len(edges)}건, 인물 {len(people)}명(이 가운데 공시 본문에서 새로 찾은 인물 {body_only}명), 5% 보고 {len(good)}건, 메자닌/증자 {len(issue)}건(철회·취소로 뺀 것 {lost}건)")
 print(f"구글 드라이브 '지분인물지도' 폴더에도 저장했습니다: {html_file}, {xlsx_file}")
 
 # ---- 비밀번호로 잠근 화면 만들기 ----
