@@ -1031,6 +1031,12 @@ MANUAL = MY["manual"]
 listed_by = {norm(a): c for a, c, _ in listed}
 canon = {norm(corp_name(by_code[c][0])): norm(n) for n, c in targets.values()}   # 사명이 바뀐 회사도 같은 곳으로
 canon.update(MY["alias"])
+# 상장사의 정식 명칭(예: 종목 이름은 '가나', 정식 명칭은 '가나코퍼레이션')도 같은 회사로. 맨 아래 formal()이 모아 둔 것
+formal_ = load(f"{SAVE}/받은자료/정식명칭.json.gz") or {}
+for c_, f_ in formal_.items():
+    for n_ in f_["n"]:
+        k_, z_ = norm(corp_name(n_)), by_code.get(c_, ("",))[0]
+        if len(k_) >= 3 and z_ and k_ not in listed_by: canon.setdefault(k_, canon.get(norm(z_), norm(z_)))
 # 영문 약자를 한글로 읽은 표기(예: AB전자, 에이비전자)는 같은 회사로 봄. 상장사 이름이 있으면 그 이름을 씀
 ABC = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트".split()))
 read = lambda k: re.sub(r"[A-Z]+", lambda m: "".join(ABC[c] for c in m[0]) if len(m[0]) < 5 else m[0], k)
@@ -1389,6 +1395,24 @@ feed = [f for f in feed if f["i"] not in hp]; big = [b for b in big if b["i"] no
 web = [e for e in edges.values() if e.get("web")]
 data = dict(cb=cbs, nodes=list(nodes.values()), edges=list(edges.values()), meta=meta, date=str(today), companies=len(targets) - len(helper), people=sorted(people.values(), key=lambda p: (p["name"], p["birth"] or "9")), holders=H,
     T=dict(l=feed, big=sorted(big, key=lambda b: b["d"], reverse=True)), ver=f"손으로 넣은 관계 {len(hand)}건 (공시 {len(hand) - len(web)}, 보도 {len(web)})" + (" · 시험 실행" if 시험실행 else ""))
+# 상장사 이름으로 시작하는(또는 반대인) 비상장 법인이 있으면 그 상장사의 정식 명칭을 DART에 물어 적어 둠. 다음 실행부터 합쳐짐
+def formal():
+    corp_ = [k for k, n in nodes.items() if n["k"] == "corp"]; ask = set()
+    byk = {}
+    for a, c, cc in listed: byk.setdefault(norm(a)[:2], []).append((norm(a), c, cc))
+    for k in corp_:
+        for a, c, cc in byk.get(k[:2], []):
+            if c not in formal_ and len(a) >= 2 and (k.startswith(a) or a.startswith(k)): ask.add((c, cc))
+    ask |= {(v[1], cc) for cc, v in targets.items() if v[1] not in formal_}; new = 0
+    try:
+        for c, cc in sorted(ask)[:900]:
+            if used["n"] >= max(DAY_CAP, 15000): break
+            x = call("company.json", corp_code=cc); formal_[c] = dict(n=[v for v in (x.get("corp_name"), x.get("corp_name_eng"), x.get("stock_name")) if v]); new += 1
+    except (RuntimeError, Stop): pass
+    if new: save(f"{SAVE}/받은자료/정식명칭.json.gz", formal_)
+    hit = [k for k in corp_ if any(norm(corp_name(n_)) == k for f_ in formal_.values() for n_ in f_["n"])]
+    say(f"정식 명칭: 물어볼 상장사 {len(ask)}곳, 새로 받은 것 {new}곳, 다음에 합쳐질 법인 {len(hit)}곳")
+formal()
 for n in nodes.values():                # 수집하지 않은 상장사도 코스피·코스닥을 적음
     if n["k"] == "listed" and not n.get("m"): n["m"] = (caps.get("m") or {}).get(n.get("code"), "")
 say("시장 이름을 못 찾은 상장사", sum(n["k"] == "listed" and not n.get("m") for n in nodes.values()), "곳 / 상장사", sum(n["k"] == "listed" for n in nodes.values()), "곳")
