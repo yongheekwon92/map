@@ -620,6 +620,10 @@ def parse_issue(x, title):
     if d["kind"] == "유상증자":
         d["total"] = sum(q for q in qty if q) or None
     p1 = next(iter(price.values())) if len(price) == 1 else None
+    # 증자 배정표에 주식 수 대신 금액을 적은 공시: 합계가 새 주식 수가 아니라 새 주식 수 x 발행가와 맞으면 금액으로 봄
+    if d["kind"] == "유상증자" and inv and d["total"] and p1 and p1 > 1.5:
+        sum_ = sum(v for c_, v, _ in inv if v and not JUNK.match(clean(c_)))
+        if sum_ > d["total"] * 1.5 and abs(sum_ / (d["total"] * p1) - 1) < .05: inv = [(c_, v and round(v / p1), rel) for c_, v, rel in inv]
     for cell, v, rel in inv or []:
         if JUNK.match(clean(cell)) or not v: continue
         ns, gp = investors(cell); rel = "" if re.match(r"^(?:[-–\s]*|(?:해당\s*사항\s*)?(?:관계\s*)?없음\.?|해당\s*없음\.?|무|미해당)$", clean(rel)) else clean(rel)
@@ -937,7 +941,10 @@ for no in sorted(issues):
     if fix:
         if not d["seen"]: continue                                  # 첨부만 고친 공시
         q["date"] = d["first"] or filed
-        c = [o for o in prev if o["date"] == q["date"]]
+        c = [o for o in prev if o["date"] == q["date"] or not o["fix"] and ymd(o["no"][:8]) == q["date"]]
+        # 장 마감 뒤 낸 공시는 접수일이 다음 영업일로 찍히지만 정정공시에는 실제로 낸 날이 적힘. 그래서 며칠 안에 접수된 원래 공시도 후보로 봄
+        lim_ = str(datetime.date.fromisoformat(q["date"]) + datetime.timedelta(days=5)) if re.fullmatch(r"\d{4}-\d\d-\d\d", q["date"]) else ""
+        near_ = [o for o in prev if not o["fix"] and q["date"] < o["date"] <= lim_ and o not in c]
         ns_ = {norm(corp_name(i["name"])) for i in d["inv"]}
         tip = {}
         for o in c: tip[o["root"]] = o                              # 결정별 마지막 공시
@@ -950,8 +957,21 @@ for no in sorted(issues):
         if not o and tip:
             o = min(tip.values(), key=lambda o: (-fit(o), o["no"]))     # 똑같이 맞으면 가장 오래 안 고친 결정
             if not fit(o): o = None
+        if near_ and (not o or fit(o) < 4):
+            z_ = max(near_, key=fit)
+            if fit(z_) >= 4 and (not o or fit(z_) > fit(o)): o = z_
         if o: q["root"] = o["root"]
     prev.append(q); issue[q["root"]] = q
+# 철회 공시에 회차가 없어 어느 결정인지 못 찾은 것: 같은 날 결정한 것 중 그때 납입 전이던 수와 철회 수가 같으면 모두 철회로, 아니면 확인 필요로 표시
+void = {}
+for q in issue.values():
+    if q["d"]["off"] and q["root"] == q["no"] and q["fix"]: void.setdefault((q["cc"], q["d"]["kind"], q["date"]), []).append(q)
+for (cc_, kind_, date_), offs in void.items():
+    tips = [q for q in issue.values() if q["cc"] == cc_ and q["d"]["kind"] == kind_ and q["date"] == date_ and not q["d"]["off"] and (q["d"]["pay"] or "9") >= min(o["filed"] for o in offs)]
+    if tips and len(tips) == len(offs):
+        for t_, o in zip(tips, offs): issue.pop(o["no"]); o["root"] = t_["root"]; issue[t_["root"]] = o
+    else:
+        for t_ in tips: t_["d"] = dict(t_["d"], ask=1)
 # 납입일을 몇 번 미뤘는지: 같은 결정의 정정공시를 순서대로 보고 납입일이 뒤로 간 횟수를 셈
 late = {}
 for q in sorted((q for v in by_iss.values() for q in v), key=lambda q: q["no"]):
@@ -1534,7 +1554,7 @@ const list=(a,up)=>a.map(e=>`<div class="r"><button data-id="${E(up?e.s:e.t)}">$
 const CP=D.cap?.v||{},WN=t=>{const a=/(?:([\d,.]+)조)?\s*(?:([\d,.]+)억)?(?:원)?\s*(?:([\d,.]+)만)?/.exec(t||'')||[],f=x=>+(x||'0').replace(/,/g,'');return f(a[1])*1e4+f(a[2])+f(a[3])/1e4},WT=v=>v>=1e4?`${Math.floor(v/1e4)}조${v%1e4>=1?' '+Math.round(v%1e4).toLocaleString():''}${v%1e4>=1?'억':''}원`:`${Math.round(v).toLocaleString()}억원`,CD=D.cap?.d?(([y,m,d])=>`${+m}.${+d}`)(D.cap.d.split('-')):'';
 const Y1=(d=>{d.setFullYear(d.getFullYear()-1);return d.toISOString().slice(0,10)})(new Date(D.date+'T00:00:00Z')),RZ=id=>{const a=(D.cb?.[id]||[]).filter(c=>c.d>=Y1&&WN(c.t)),v=a.reduce((x,c)=>x+WN(c.t),0);return{n:a.length,v,p:CP[id]?v/CP[id]*100:null}};
 function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>e.c).length;let h=`<h2>${E(n.n)}<span class="cd">(${n.k==='listed'?[n.m||'상장사',n.code].filter(Boolean).map(E).join(' '):{corp:'법인',fund:/조합/.test(n.n)?'조합':'펀드',person:'개인'}[n.k]})</span></h2>`;const xs=[...rest].sort(big2);
- if(CP[cur])h+=`<div class="cap"><b>시총 ${WT(CP[cur])}</b> <span class="m">(${CD})</span></div>`;
+ if(CP[cur])h+=`<div class="cap"><b>시총 ${WT(CP[cur])}</b> <span class="m">(${CD} 기준)</span></div>`;
  if(co?.late||co?.loss){const L_=co.loss,am=(k,t)=>L_[k]?.map?`<br>${t} ${L_[k].map(E).join(', ')}`:'';
   h+=`<div class="note">${(co.late||[]).map(k=>`<div class="wt"><b>${E(k.y)} 납입일 ${k.n}번 연기${k.off?' 뒤 철회':''}</b><div class="m">처음 ${E(k.a)}, ${k.off?'마지막':k.wait?'지금':'마지막'} ${E(k.b)}${L(k.no)}</div></div>`).join('')}${L_?`<div class="wt"><b>3년 연속 ${L_.op&&L_.net?'영업적자와 순손실':L_.op?'영업적자':'순손실'}</b><div class="m">${L_.y-2}~${L_.y}년 사업보고서, ${L_.own?'별도':'연결'} 기준${am('op','영업손실')}${am('net','순손실')}</div></div>`:''}</div>`}
  const cv=co?.cvt||[],dl=cv.filter(k=>k[3]==='deal'),cx=cv.filter(k=>k[3]!=='deal');
