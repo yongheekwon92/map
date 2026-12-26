@@ -213,7 +213,7 @@ def market():
     url = "https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3"
     for back in range(1, 12):
         day = today - datetime.timedelta(days=back)
-        if str(day) <= old.get("d", ""): return old
+        if str(day) <= old.get("d", "") and "m" in old: return old
         if day.weekday() > 4: continue
         items, page, total = [], 1, 1
         while len(items) < total and page < 9:
@@ -226,7 +226,7 @@ def market():
             total = int(b.get("totalCount") or 0); got_ = (b.get("items") or {}).get("item") or []; items += got_; page += 1
             if not got_: break
         if items and len(items) >= total:
-            new = dict(d=str(day), v={i["srtnCd"][-6:]: int(i["mrktTotAmt"]) for i in items if i.get("mrktTotAmt")}); save(path, new); return new
+            new = dict(d=str(day), v={i["srtnCd"][-6:]: int(i["mrktTotAmt"]) for i in items if i.get("mrktTotAmt")}, m={i["srtnCd"][-6:]: {"KOSPI": "코스피", "KOSDAQ": "코스닥", "KONEX": "코넥스"}.get(str(i.get("mrktCtg", "")).split()[0] if i.get("mrktCtg") else "", "") for i in items}); save(path, new); return new
     return old
 caps = market()
 
@@ -1389,6 +1389,9 @@ feed = [f for f in feed if f["i"] not in hp]; big = [b for b in big if b["i"] no
 web = [e for e in edges.values() if e.get("web")]
 data = dict(cb=cbs, nodes=list(nodes.values()), edges=list(edges.values()), meta=meta, date=str(today), companies=len(targets) - len(helper), people=sorted(people.values(), key=lambda p: (p["name"], p["birth"] or "9")), holders=H,
     T=dict(l=feed, big=sorted(big, key=lambda b: b["d"], reverse=True)), ver=f"손으로 넣은 관계 {len(hand)}건 (공시 {len(hand) - len(web)}, 보도 {len(web)})" + (" · 시험 실행" if 시험실행 else ""))
+for n in nodes.values():                # 수집하지 않은 상장사도 코스피·코스닥을 적음
+    if n["k"] == "listed" and not n.get("m"): n["m"] = (caps.get("m") or {}).get(n.get("code"), "")
+say("시장 이름을 못 찾은 상장사", sum(n["k"] == "listed" and not n.get("m") for n in nodes.values()), "곳 / 상장사", sum(n["k"] == "listed" for n in nodes.values()), "곳")
 if caps.get("v"):
     data["cap"] = dict(d=caps["d"], v={n["id"]: round(caps["v"][n["code"]] / 1e8) for n in nodes.values() if n["id"] in meta and n.get("code") not in {targets[c][1] for c in helper} and caps["v"].get(n.get("code"))})
     since_ = str(today - datetime.timedelta(days=365)); amt_ = {k: sum(i["amt"] or 0 for q in issue if norm(q["co"]) == k and q["date"] >= since_ for i in q["d"]["inv"]) / 1e8 for k in data["cap"]["v"]}
@@ -1505,7 +1508,7 @@ $('demo').hidden=!D.demo;$('exn').textContent=D.ver?D.ver+'입니다.':'';$('inf
 const dark=matchMedia('(prefers-color-scheme:dark)');
 const pal=()=>dark.matches?{bg:'#1c1c1c',ink:'#f2f2f2',mut:'#ababab',edge:'#8a8a8a',red:'#ff7b7b',big:'#8fcfa6',top:['#26402f','#8fcfa6'],f:['#8fcfa6','#000'],listed:['#1c1c1c','#f2f2f2'],corp:['#1c1c1c','#777'],fund:['#36303f','#9a8bb0'],person:['#26344a','#7f9cc4']}
 :{bg:'#fff',ink:'#000',mut:'#5c5c5c',edge:'#8a8a8a',red:'#c8102e',big:'#22643f',top:['#e4f0e6','#22643f'],f:['#22643f','#fff'],listed:['#fff','#000'],corp:['#fff','#9a9a9a'],fund:['#f0ecf5','#a596b8'],person:['#eaf1f9','#93acca']};
-const KIND={listed:'상장사',corp:'그 외 법인',fund:'조합·펀드',person:'개인'};
+const KIND={listed:'상장사',corp:'그 외 법인',fund:'조합·펀드',person:'개인'},MK=n=>n.k==='listed'&&n.m||KIND[n.k];
 const H=54,RY=74,phone=()=>innerWidth<760;let W=196,CX=292,cur,rest=[],hist=[],open=new Set,box,view;
 function pick(n,up){const th=+$('th').value,a=n[up?'i':'o'];let r=a.filter(e=>th<0||(e.p??-1)>=th);if(up&&a.length&&(a[0].g||!r.length)&&!r.includes(a[0]))r=[a[0],...r];return r}
 const topOf=id=>{const e=G.get(id).i[0];return e&&e.g?e:null};
@@ -1533,7 +1536,7 @@ function draw(keep){$('grpb').hidden=!CN.has(cur);W=phone()?150:196;CX=phone()?2
   if(a.x===b.x){const x=a.x+W/3;d=`M${x} ${a.y+H/2}V${b.y-H/2-5}`;lx=x+36;ly=(a.y+b.y)/2+4;x1=Math.max(x1,lx+30)}
   else{const p=a.x+W/2,q=b.x-W/2-5,m=(p+q)/2;d=`M${p} ${a.y}C${m} ${a.y} ${m} ${b.y} ${q} ${b.y}`}
   lines.push([e.g?1:0,`<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" ${dash} marker-end="url(#${e.g?'b':'g'})"/>`]);const pt=a.grp&&e.g&&a.par===e.t?P(a.grp.sum):PE(e);if(a.x===b.x)lab(lx,ly,pt,e.g?c.big:c.ink);else inb.set(b.lv>0?b:a,[pt,e.g?c.big:c.ink])}
- const tz=t=>[...t].reduce((w,h)=>w+(h===' '?.28:h==='.'?.3:wid(h)),0),low=(n,g,f)=>{const v=inb.get(n);let t=n.rep?(v?'왼쪽에도 있음':'순환출자, 왼쪽에도 있음'):n.grp?`${v?'':'외 '}특관 ${n.grp.ms.length}명 펼치기`:v?KIND[g.k]+(n.gm?', 특관':''):[KIND[g.k],g.code].filter(Boolean).join(' ')+(n.gm?', 특관':'');const col=n.rep?c.red:f?c.f[1]:n.grp?c.big:c.mut;
+ const tz=t=>[...t].reduce((w,h)=>w+(h===' '?.28:h==='.'?.3:wid(h)),0),low=(n,g,f)=>{const v=inb.get(n);let t=n.rep?(v?'왼쪽에도 있음':'순환출자, 왼쪽에도 있음'):n.grp?`${v?'':'외 '}특관 ${n.grp.ms.length}명 펼치기`:v?MK(g)+(n.gm?', 특관':''):[MK(g),g.code].filter(Boolean).join(' ')+(n.gm?', 특관':'');const col=n.rep?c.red:f?c.f[1]:n.grp?c.big:c.mut;
   if(v&&tz(v[0])*14.5+tz(t)*12+6>W-6)t=n.grp?`특관 ${n.grp.ms.length}명`:n.gm?'특관':'';
   return `<text x="${n.x}" y="${n.y+18}" text-anchor="middle" font-size="${v?12:13}" ${n.grp?'font-weight="700"':''} fill="${col}">${v?`<tspan font-size="14.5" font-weight="700" fill="${v[1]}">${E(v[0])}</tspan>${t?`<tspan dx="6">${E(t)}</tspan>`:''}`:E(t)}</text>`};
  for(const n of pos.values()){x0=Math.min(x0,n.x-W/2);x1=Math.max(x1,n.x+W/2);y0=Math.min(y0,n.y-H/2);y1=Math.max(y1,n.y+H/2);
