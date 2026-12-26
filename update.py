@@ -268,8 +268,12 @@ def birth6(s):                          # 생년월일은 연·월까지만 씀
     m = re.match(r"((?:19|20)\d{2})\D{0,2}(\d{1,2})(?!\d{3})", clean(s))
     return f"{m.group(1)}.{int(m.group(2)):02d}" if m and 1 <= int(m.group(2)) <= 12 else ""
 
+OLD = re.compile(r"\s*[(\[]\s*(?:구\s*[ .,:)(㈜주]|舊|前|상호\s*변경\s*전|변경\s*전)(?:[^()\[\]]|\([^()]*\))*[)\]]")     # (구, (주)옛 이름)처럼 괄호가 겹친 옛 이름
 def corp_name(s):                       # (비상장), (*1), 주1), (구 ○○) 같은 꼬리표 제거
     s = clean(str(s or "").replace("&cr;", " "))
+    s = OLD.sub("", s)
+    s = re.sub(r"\s*사업자\s*등록\s*번호.*$|\s+보통주$|\s*외\s*\d+\s*(?:인|명|개사|사|곳)?$", "", s)
+    s = re.sub(r"^(.{2,}?)\s*\(\s*\1\s*\)$", r"\1", s)              # '홍길동 (홍길동)'
     s = re.sub(r"(?<=[0-9A-Za-z가-힣)])\s+\(?구\s*[).:]\s*\S.*$", "", s)     # '새 이름 구) 옛 이름'
     s = re.sub(r"[(\[](?:비?상장|코스닥|코스피|\*|주\s*\d|구[ .,:)]|舊|前|전[ .,:])[^)\]]*[)\]]|주\d+\)|(?<![가-힣*])\*+\d*|(?<=[가-힣]{3})\*+\d*(?![가-힣])", "", s)
     return clean(re.sub(r"주식회사|\(주\)|㈜", " ", s)).strip(" -")
@@ -278,7 +282,9 @@ JUNK = re.compile(r"^(?:[-–ㅡ.*\s]*|해당\s*사항\s*없음\.?|해당\s*없�
 TITLE = r"(?:공동|각자|단독)?\s*(?:대표\s*(?:이사|조합원|집행임원|사원|청산인|자|업무집행조합원)?|사내이사|사외이사|이사장|이사회\s*의장|업무\s*집행\s*(?:조합원|사원|자)|조합장|무한책임사원|청산인|관리인|이사|회장|부회장|사장|부사장|행장|의장|원장|감사|GP|CEO)"
 
 def names(text):                        # 한 칸에 적힌 여러 이름을 나눔
-    t = clean(text)
+    t = OLD.sub(" ", clean(text))
+    if re.match(r"\(주\)|㈜", t): t = re.sub(r"(?<=[0-9A-Za-z가-힣)])\s*(?=(?:\(주\)|㈜)\s*[0-9A-Za-z가-힣])", " , ", t)      # '(주)가나 (주)다라'처럼 쉼표 없이 적은 두 회사
+    elif re.fullmatch(r"(?:[^\s()]+\s*(?:\(주\)|㈜)\s*){2,}", t): t = re.sub(r"(\(주\)|㈜)\s*(?=\S)", r"\1 , ", t)
     t = re.sub(r"[(\[](?:구[ .,:)]|舊|前|전[ .,:])[^)\]]*[)\]]|주\s*\d+\)|(?<![가-힣*])\*+\d*|(?<=[가-힣]{3})\*+\d*(?![가-힣])", " ", t)
     t = re.sub(r"\((?!주\)|유\)|재\)|사\)|합\)|학\))[^()]*?" + TITLE + r"\s*[:：]?\s*([^()]*)\)", r" , \1", t)
     t = re.sub(r"\(\s*(?:공동|각자|단독)?\s*(?:대표이사|대표자|대표|사내이사|이사|업무집행조합원|GP)\s*\)", " ", t)
@@ -435,9 +441,12 @@ def parse(x):
         else: s["of"] = d["name"]
     for i, s in enumerate(plain):
         s["of"] = named(s["head"]) or (corps[i] if len(plain) == len(corps) else "")
+    nth = {}
     for s in upper:                     # '○○의 최대주주'에 관한 표
         base = named(s["head"]) or (d["name"] if s["cls"] == "REP_LAR_SUB" or "보고자의" in s["head"] else "")
-        s["of"] = next((names(p["top"])[0] for p in d["subs"] if base and p.get("of") == base and names(p["top"])), "")
+        tops = next((names(p["top"]) for p in d["subs"] if base and p.get("of") == base and names(p["top"])), [])
+        k = nth[base] = nth.get(base, -1) + 1; me_ = {norm(corp_name(n)) for n in names(s["top"])}
+        s["of"] = next((n for n in tops[k:] + tops if norm(corp_name(n)) not in me_ and (len(tops) == 1 or named(s["head"]) in ("", base) or norm(corp_name(named(s["head"]))) == norm(corp_name(n)))), "")   # 최대주주가 둘이면 표 순서대로 짝지음
     for i, r in enumerate(d["members"]):
         h = r["of"]; r["of"] = named(h) or clean(re.sub(r"\[.*?\]|^\s*\d+[.)]\s*", "", h)) if re.search("조합|펀드|투자", h) else ""
     for tb in {r["tb"] for r in d["members"]}:     # 조합 이름이 안 적힌 표는 최대출자자와 비율이 같은 조합을 찾음
@@ -1052,6 +1061,8 @@ for cc, (co, code) in targets.items():
         if sure and (i, t) not in edges and rdt <= topdate and most > (total or 0):
             if r["rate"] >= 5: stale(i, r.get("votes") or r["rate"], "", r["no"], r["date"])
             continue
+        if (r["p"] or {}).get("deal") and (i, t) not in edges:      # 끝났거나 깨진 옛 매매계약은 그리지 않음
+            if r["date"] < (today - datetime.timedelta(days=365)).isoformat() or any(q["cc"] == cc and (q["date"], q["no"]) > (r["date"], r["no"]) and re.search(r"(?:매매|양수도|계약)[^,·]{0,12}(?:해제|해지|취소)", q["why"]) and not re.search("담보|질권|대출|대차", q["why"]) and set(q.get("ids", {})) & group for q in good): continue
         if (i, t) in edges:
             if abs(r["rate"] - (edges[(i, t)]["p"] or 0)) >= .01 and edges[(i, t)]["k"] == "h": edges[(i, t)]["f5"] = [r["rate"], "보고일 " + r["date"], r["no"]]
         elif r["rate"] >= 5:            # 그림에는 의결권 있는 주식만의 비율. 신고 뒤 신주가 나와 주식 수가 늘었으면 지금 주식 수로 다시 계산
@@ -1226,8 +1237,8 @@ if MANUAL["start"] in meta: data["start"] = MANUAL["start"]
 PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>스몰캡 지도</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/700.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/nanum-myeongjo@5/800.css">
 <style>
-:root{--bg:#fff;--sub:#f4f4f4;--ink:#000;--mut:#5c5c5c;--line:#d6d6d6;--rule:#000;--up:#c8102e;--dn:#0b4ea2;--ac:#22643f;--hl:#e4f0e6;--hl2:#f3f8f3;color-scheme:light}
-@media(prefers-color-scheme:dark){:root{--bg:#1c1c1c;--sub:#292929;--ink:#f2f2f2;--mut:#ababab;--line:#434343;--rule:#f2f2f2;--up:#ff7b7b;--dn:#86b4ff;--ac:#8fcfa6;--hl:#26402f;--hl2:#242b26;color-scheme:dark}}
+:root{--bg:#fff;--sub:#f4f4f4;--ink:#000;--mut:#5c5c5c;--line:#d6d6d6;--rule:#000;--up:#c8102e;--dn:#0b4ea2;--un:#a85a00;--ac:#22643f;--hl:#e4f0e6;--hl2:#f3f8f3;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#1c1c1c;--sub:#292929;--ink:#f2f2f2;--mut:#ababab;--line:#434343;--rule:#f2f2f2;--up:#ff7b7b;--dn:#86b4ff;--un:#f0b35a;--ac:#8fcfa6;--hl:#26402f;--hl2:#242b26;color-scheme:dark}}
 *{box-sizing:border-box}html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;word-break:keep-all;overflow-wrap:anywhere;display:flex;flex-direction:column}
 button,input,select{font:inherit;color:inherit;border-radius:0}button{cursor:pointer}
@@ -1265,6 +1276,7 @@ aside h2{font-size:25px;line-height:1.25;letter-spacing:-.02em;margin:0 0 2px}as
 a{color:inherit;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px}a:hover{color:var(--dn)}
 #day,#ppl,#ov{flex:1;overflow:auto;padding:0 24px 48px}#day>div,#ov>div{max-width:1400px}#ppl>div{max-width:760px}
 #day h2{font-size:20px;letter-spacing:-.02em;margin:28px 0 8px}
+.un{color:var(--un);font-size:12.5px;font-weight:700;margin-left:6px;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.p h2 .by{font-size:15px;font-weight:400;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.uw{margin-top:12px;border-left:3px solid var(--un);padding-left:12px}.uw>summary{color:var(--un);font-weight:700}
 .p{border-top:1px solid var(--rule);padding:14px 0 22px}.p h2{font-size:20px;margin:0}.p h2 .tg{color:var(--up);font-family:'Noto Sans KR','Malgun Gothic',sans-serif}
 .c{margin-top:12px}.c b{display:block}.lnk{border:0;background:none;padding:8px 0;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px}
 .row{display:grid;gap:0 16px;align-items:baseline;width:100%;border:0;border-bottom:1px solid var(--line);background:none;padding:7px 0;text-align:left}button.row:hover,div.row:not(.th):hover{background:var(--sub)}
@@ -1297,7 +1309,7 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 .gc{padding:9px 0 10px;border-top:1px solid var(--line)}.gt{display:flex;justify-content:space-between;align-items:baseline;gap:10px}.gt button{border:0;background:none;padding:0;font-weight:700;font-size:15px;text-align:left}.gt button:hover{text-decoration:underline;text-underline-offset:3px}.gt span{white-space:nowrap;color:var(--mut);font-size:13px}.gt b{color:var(--ac);font-size:17px;margin-left:4px}
 .gb{display:flex;height:18px;background:var(--sub);margin:5px 0 6px}.gb i{border-right:2px solid var(--bg);background-clip:padding-box}.gk{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px}.gk i{display:inline-block;width:10px;height:10px;margin-right:5px}.gb i,.gk i{background-color:var(--ac)}
 .gr{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px}.gr b{flex:0 1 auto;min-width:4.2em}.gr span{text-align:right}.gr .m{display:block;margin:0}
-@media(max-width:480px){.bar{gap:4px;right:12px}.bar button{padding-left:7px;padding-right:7px;white-space:nowrap}.bar select{padding-left:6px;padding-right:0}.bar .ic{margin-left:3px}}
+@media(max-width:480px){.bar{gap:4px;right:12px}.bar button{padding-left:7px;padding-right:7px;white-space:nowrap}.bar select{padding-left:8px;padding-right:8px}.bar .ic{margin-left:3px}}
 @media(max-width:1000px){.gg{grid-template-columns:1fr}.gg>div+div{border-left:0;padding-left:0}.gg>div+div h2,.gg h2:first-child{margin-top:24px}.gg svg{max-height:none;min-height:0}#grp{padding:0 16px 40px}.gh p{margin:2px 0 0;flex-basis:100%}}
 @media print{.nav,.bar,.zoom{display:none}}
 </style></head><body>
@@ -1312,7 +1324,7 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 <select id="dp" aria-label="표시할 단계"><option value="1">1단계</option><option value="2" selected>2단계</option><option value="3">3단계</option></select><button id="grpb" class="on" hidden>그룹 보기</button><button id="png" aria-label="그림으로 저장">저장<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.5 7L8 10.5L11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button></div>
 <div class="leg" id="leg"></div><div class="zoom"><button id="zo" aria-label="축소">−</button><button id="zi" aria-label="확대">＋</button><button id="fit">맞춤</button></div></div><aside id="side"></aside></main>
 <main id="grp" hidden></main>
-<main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 이름만 같으면 따로 두고 ‘동일인 확인 필요’로 표시했습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
+<main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 공시에 생년월일이 없으면 ‘동명이인 가능성’으로 따로 두었습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
 <main id="ov" hidden><div><div class="ob"><div class="seg" id="os"><button data-k="p" aria-pressed="true">확인된 인물</button><button data-k="n" aria-pressed="false">이름만 같은 인물</button><button data-k="c" aria-pressed="false">조합·법인</button><button data-k="b" aria-pressed="false">메자닌/증자 인수자</button><button data-k="m" aria-pressed="false">담보권자·전주</button></div>
 <select id="oy" aria-label="기간"><option value="0">전체 기간</option><option value="10" selected>최근 10년</option><option value="3">최근 3년</option><option value="1">최근 1년</option></select><label id="ofl"><input type="checkbox" id="of" checked> 금융사 관련 기록 빼기</label></div><p class="m" id="on"></p><div id="ovl"></div></div></main>
 <script id="d" type="application/json">__DATA__</script>
@@ -1494,12 +1506,17 @@ V.addEventListener('wheel',e=>{e.preventDefault();const r=V.getBoundingClientRec
 function savePng(el,box,nm){const s=el.cloneNode(true),[x,y,w,h]=box,c=pal();s.removeAttribute('style');s.setAttribute('viewBox',box.join(' '));s.setAttribute('width',w*2);s.setAttribute('height',h*2);s.setAttribute('xmlns','http://www.w3.org/2000/svg');s.setAttribute('font-family','Noto Sans KR,Malgun Gothic,Apple SD Gothic Neo,sans-serif');s.insertAdjacentHTML('afterbegin',`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c.bg}"/>`);
  const im=new Image;im.onload=()=>{const k=document.createElement('canvas');k.width=w*2;k.height=h*2;k.getContext('2d').drawImage(im,0,0);const a=document.createElement('a');a.download=G.get(cur).n.replace(/[^0-9A-Za-z가-힣]/g,'')+nm+'.png';a.href=k.toDataURL('image/png');a.click()};im.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(s))}
 $('png').onclick=()=>savePng(V,box,'_지분구조');
+// 같은 이름을 셋으로 나눔: 출생연월까지 같은 기록(한 카드), 출생연월이 없어 동명이인일 수 있는 기록, 출생연월이 달라 다른 사람인 기록
+const UN='<span class="un">(생년월일 미기재, 동명이인 가능성)</span>',NM=new Map;D.people.forEach(p=>NM.has(p.name)?NM.get(p.name).push(p):NM.set(p.name,[p]));
 const cos=p=>new Set([...p.jobs,...(p.roles||[])].map(j=>j.co)).size;
-const role=j=>`<div class="c"><b>${E(j.co)}</b>${J([j.role,j.detail])}<div class="m">${E(j.from===j.to?j.from:j.from+' ~ '+j.to)} ${j.src||'5% 보고'}에 기재${L(j.no)}</div></div>`;
-const roles=a=>!a?.length?'':a.slice(0,6).map(role).join('')+(a.length>6?`<details><summary>기록 ${a.length-6}건 더 보기</summary>${a.slice(6).map(role).join('')}</details>`:'');
-function person(p){return `<section class="p"><h2>${E(p.name)}${p.q?'<span class="tg">동일인 확인 필요</span>':''}</h2><div class="m">${p.birth?E(p.birth)+' 출생':'출생연월 미기재'}, 회사 ${cos(p)}곳${p.q?', 이름이 같은 다른 기록 '+p.q+'건':''}</div>`+p.jobs.map(j=>`<div class="c"><b>${E(j.co)}</b>${J([j.pos,j.reg,j.duty])}<div class="m">${E(j.from===j.to?j.from:j.from+' ~ '+j.to)}에 기재${j.term?', 재직기간 '+E(j.term):''}${L(j.no)}</div>`+(j.career?`<details><summary>주요 경력</summary>${E(j.career)}</details>`:'')+`<details><summary>같은 보고서에 나온 임원</summary>${j.peers.length?j.peers.map(E).join(', '):'없음'}</details></div>`).join('')+roles(p.roles)+'</section>'}
+const role=(j,t)=>`<div class="c"><b>${E(j.co)}${t===1?UN:''}</b>${J([j.role,j.detail])}<div class="m">${E(j.from===j.to?j.from:j.from+' ~ '+j.to)} ${j.src||'5% 보고'}에 기재${L(j.no)}</div></div>`;
+const roles=a=>!a?.length?'':a.slice(0,6).map(j=>role(j)).join('')+(a.length>6?`<details><summary>기록 ${a.length-6}건 더 보기</summary>${a.slice(6).map(j=>role(j)).join('')}</details>`:'');
+const weak=p=>p.jobs.map(j=>role({co:j.co,role:j.pos,detail:j.duty,from:j.from,to:j.to,no:j.no,src:'정기보고서'},1)).join('')+(p.roles||[]).map(j=>role(j,1)).join('');
+function person(p){const S=NM.get(p.name),un=p.birth?S.filter(o=>!o.birth):[],ot=S.filter(o=>o!==p&&o.birth),n=un.reduce((a,o)=>a+o.jobs.length+(o.roles||[]).length,0);
+ return `<section class="p"><h2>${E(p.name)}${p.birth?` <span class="by">(${E(p.birth)} 출생)</span>`:S.length>1?UN:'<span class="un">(생년월일 미기재)</span>'}</h2><div class="m">회사 ${cos(p)}곳</div>`+body(p)+(n?`<details class="uw"><summary>이름만 같은 기록 ${n}건 보기</summary><p class="m">공시에 생년월일이 없어 위 사람과 같은 사람인지 알 수 없습니다.</p>${un.map(weak).join('')}</details>`:'')+(ot.length?`<p class="m">이름은 같지만 출생연월이 다른 사람: ${ot.slice(0,6).map(o=>`${E(o.birth)} 출생 (${E([...new Set([...o.jobs,...(o.roles||[])].map(j=>j.co))].slice(0,2).join(', '))})`).join(', ')}${ot.length>6?` 외 ${ot.length-6}명`:''}</p>`:'')+'</section>'}
+const body=p=>''+p.jobs.map(j=>`<div class="c"><b>${E(j.co)}</b>${J([j.pos,j.reg,j.duty])}<div class="m">${E(j.from===j.to?j.from:j.from+' ~ '+j.to)}에 기재${j.term?', 재직기간 '+E(j.term):''}${L(j.no)}</div>`+(j.career?`<details><summary>주요 경력</summary>${E(j.career)}</details>`:'')+`<details><summary>같은 보고서에 나온 임원</summary>${j.peers.length?j.peers.map(E).join(', '):'없음'}</details></div>`).join('')+roles(p.roles);
 function show(ps,hs,empty){const c=80;$('out').innerHTML=(ps.length?`<p class="m">인물 ${ps.length}명${ps.length>c?' (앞 '+c+'명 표시)':''}</p>`+ps.slice(0,c).map(person).join(''):'')+(hs.length?`<section class="p"><h2>주주·계약 기록</h2><div class="m">이름만으로 찾은 기록입니다. 같은 사람이나 같은 법인인지는 원문 확인이 필요합니다.${hs.length>c?' 앞 '+c+'건만 표시.':''}</div>${hs.slice(0,c).map(h=>`<div class="c"><b>${E(h.name)} <span style="font-weight:400">(${E(h.co)})</span></b>${J([h.kind,h.detail])}<div class="m">${E(h.when)}${L(h.no)}</div></div>`).join('')}</section>`:'')||`<p>${E(empty)}</p>`}
-function people(s,co){const q=Q(s);tab(2);$('sug').innerHTML='';show(D.people.filter(p=>co?p.jobs.some(j=>Q(j.co)===q):Q(p.name).includes(q)||p.jobs.some(j=>Q(j.co).includes(q))||(p.roles||[]).some(j=>Q(j.co+j.role).includes(q))).sort((a,b)=>co?0:Q(b.name).includes(q)-Q(a.name).includes(q)),co?[]:D.holders.filter(h=>Q(h.name).includes(q)),'수집한 회사 안에서는 찾지 못했습니다.');$('ppl').scrollTop=0}
+function people(s,co){const q=Q(s);tab(2);$('sug').innerHTML='';const nmd=new Set(D.people.filter(p=>p.birth&&!co&&Q(p.name).includes(q)).map(p=>p.name));show(D.people.filter(p=>(p.birth||!nmd.has(p.name))&&(co?p.jobs.some(j=>Q(j.co)===q):Q(p.name).includes(q)||p.jobs.some(j=>Q(j.co).includes(q))||(p.roles||[]).some(j=>Q(j.co+j.role).includes(q)))).sort((a,b)=>co?0:Q(b.name).includes(q)-Q(a.name).includes(q)),co?[]:D.holders.filter(h=>Q(h.name).includes(q)),'수집한 회사 안에서는 찾지 못했습니다.');$('ppl').scrollTop=0}
 $('multi').onclick=()=>show(D.people.filter(p=>p.birth&&cos(p)>1).sort((a,b)=>cos(b)-cos(a)),[],'두 곳 이상에 나온 인물이 없습니다.');
 $('q').oninput=()=>{const q=Q($('q').value);if(!q){$('sug').innerHTML='';return}
  const a=[...G.values()].filter(n=>Q(n.n).includes(q)||n.code===q).sort((x,y)=>(!!D.meta[y.id]-!!D.meta[x.id])||(y.i.length+y.o.length)-(x.i.length+x.o.length)).slice(0,8),pm=new Map;for(const p of D.people)if(Q(p.name).includes(q))pm.set(p.name,pm.get(p.name)||p.jobs.length>0);const b=[...pm].slice(0,6),gn=new Set(a.map(n=>Q(n.n))),hc=[...new Set(D.holders.filter(h=>h.b&&Q(h.name).includes(q)&&!gn.has(Q(h.name))).map(h=>h.name))].filter(n=>!pm.has(n)).slice(0,6);
