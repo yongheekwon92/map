@@ -189,6 +189,22 @@ def periodic(cc, code):
     save(path, d)
     return d
 
+# ---- 최근 3개 사업연도 손익: 회사 100곳씩 한 번에 조회하고 일주일에 한 번만 새로 받음. 못 받아도 나머지는 그대로 진행 ----
+def yearly():
+    path = f"{SAVE}/받은자료/손익.json.gz"; old = load(path) or {}; ids_ = sorted(cc for cc in targets if cc not in helper)
+    if old.get("year") == last and set(ids_) <= set(old["ids"]) and time.time() - old["at"] < 7 * 86400: return old["v"]
+    v = {}
+    try:
+        for i in range(0, len(ids_), 100):
+            for x in call("fnlttMultiAcnt.json", corp_code=",".join(ids_[i:i+100]), bsns_year=str(last), reprt_code="11011")["list"]:
+                k = "op" if re.match(r"영업(?:이익|손실)", x["account_nm"]) else "net" if re.match(r"(?:당기)?순(?:이익|손실)|당기순", x["account_nm"]) else ""
+                if k and x["sj_div"] in ("IS", "CIS"):
+                    w = v.setdefault(x["corp_code"], {}).setdefault(x["fs_div"], {"cur": x.get("currency") or "KRW"})
+                    w.setdefault(k, [int(m) if (m := re.sub(r"[^\d-]", "", x.get(t) or "")).strip("-") else None for t in ("bfefrmtrm_amount", "frmtrm_amount", "thstrm_amount")])
+    except (RuntimeError, KeyError, ValueError): return old.get("v") or {}
+    save(path, dict(year=last, at=time.time(), ids=ids_, v=v)); return v
+profit = yearly()
+
 info, failed = {}, []
 halt = ""                               # 새 회사 수집을 여기서 멈춘 까닭
 def early(t):                           # 이미 화면에 있는 회사는 네 곳씩 동시에 확인. 결과나 오류는 아래에서 차례로 처리
@@ -736,6 +752,7 @@ if odd:
     print(f"양식이 달라 일부만 읽은 보고서 {len(odd)}건. 원문에서 직접 확인하세요:")
     for no in odd[:15]: print(f"  {targets[need[no]['cc']][0]} {need[no]['flr_nm']} https://dart.fss.or.kr/dsaf001/main.do?rcpNo={no}")
 
+print(f"손익을 받은 회사 {len(profit)}곳")
 print(f"발행 결정 공시 {len(issues)}건을 읽음: 인수자가 적힌 것 {sum(1 for d in issues.values() if d['inv'])}건" + (f", 읽지 못한 것 {len(odd2)}건" if odd2 else ""))
 
 print(f"최대주주변경 공시 {len(moves)}건을 읽음")
@@ -893,12 +910,26 @@ for no in sorted(issues):
             or (c[-1] if len({o["root"] for o in c}) == 1 and not (d["seq"] and c[-1]["d"]["seq"]) else None)
         if o: q["root"] = o["root"]
     prev.append(q); issue[q["root"]] = q
+# 납입일을 몇 번 미뤘는지: 같은 결정의 정정공시를 순서대로 보고 납입일이 뒤로 간 횟수를 셈
+late = {}
+for q in sorted((q for v in by_iss.values() for q in v), key=lambda q: q["no"]):
+    pay = q["d"].get("pay") or ""
+    if not re.fullmatch(r"20\d\d-\d\d-\d\d", pay): continue
+    l_ = late.setdefault(q["root"], dict(n=0, a=pay, b=pay))
+    if pay > l_["b"]: l_["n"] += 1
+    l_["b"] = pay
+delays = {}                             # 회사별로 보여줄 것: 아직 납입 전이면 한 번, 1년 안에 끝난 것이면 두 번부터
+for root, l_ in late.items():
+    q = issue[root]; off = bool(q["d"]["off"]); wait_ = not off and l_["b"] >= str(today)
+    if l_["n"] >= (1 if wait_ else 2) and max(l_["b"], q["filed"]) >= str(today - datetime.timedelta(days=365)):
+        delays.setdefault(norm(q["co"]), []).append(dict(y=q["d"]["kind"] + (f" {q['d']['seq']}회차" if q["d"]["seq"] else ""), n=l_["n"], a=l_["a"], b=l_["b"], no=q["no"], d=q["date"], **({"off": 1} if off else {"wait": 1} if wait_ else {})))
+for v in delays.values(): v.sort(key=lambda c: (c.get("wait", 0), c["n"], c["b"]), reverse=True)
 for root in [k for k, q in issue.items() if q["d"]["off"]]: issue.pop(root); lost += 1
 issue = sorted((q for q in issue.values() if q["d"]["inv"]), key=lambda q: (q["date"], q["no"]))
 cbs, cb_rows = {}, []
 for q in issue:
     d = q["d"]; label = d["kind"] + (f" {d['seq']}회차" if d["seq"] else ""); role = ("제3자배정 유상증자" if d["kind"] == "유상증자" else d["kind"]) + " 인수자"
-    cbs.setdefault(norm(q["co"]), []).append(dict(y=label, d=q["date"], no=q["no"], t=won(sum(i["amt"] or 0 for i in d["inv"])) if any(i["amt"] for i in d["inv"]) else "", pay=d["pay"], **({"fx": q["filed"]} if q["fix"] else {}), **({"ask": 1} if d["ask"] else {}),
+    cbs.setdefault(norm(q["co"]), []).append(dict(y=label, d=q["date"], no=q["no"], **({"lt": late[q["root"]]["n"]} if late.get(q["root"], {}).get("n") else {}), t=won(sum(i["amt"] or 0 for i in d["inv"])) if any(i["amt"] for i in d["inv"]) else "", pay=d["pay"], **({"fx": q["filed"]} if q["fix"] else {}), **({"ask": 1} if d["ask"] else {}),
         w=[[nm(corp_name(i["name"])) if is_person(i["name"]) else corp_name(i["name"]), won(i["amt"]) if i["amt"] else f"{i['sh']:,.0f}주" if i["sh"] else "", join(i["rel"], i["note"])] for i in d["inv"]]))
     for i in d["inv"]:
         put(q, i["name"], role, q["root"], join(f"{d['seq']}회차" if d["seq"] else "", won(i["amt"]) if i["amt"] else "", f"{i['sh']:,.0f}주" if i["sh"] else "", i["rel"], i["note"], "철회·취소 언급 있음, 확인 필요" if d["ask"] else ""), i["rel"], amt=i["amt"])
@@ -1269,6 +1300,13 @@ for p in people.values():
     for a in cos:
         for b in cos:
             if a != b: share.setdefault((a, b), []).append(p["name"])
+for cc, (co, _) in targets.items():     # 설명란에 한 줄로 보여줄 납입일 연기와 3년 연속 적자
+    t = norm(co)
+    if t not in meta or cc in helper: continue
+    if delays.get(t): meta[t]["late"] = delays[t][:4]
+    f_ = profit.get(cc) or {}; f_ = f_.get("CFS") or f_.get("OFS") and dict(f_["OFS"], own=1) or {}
+    bad_ = {k: f_[k] for k in ("op", "net") if len(f_.get(k) or []) == 3 and all(v is not None and v < 0 for v in f_[k])}
+    if bad_: meta[t]["loss"] = dict(y=last, **({"own": 1} if f_.get("own") else {}), **{k: [won(-v) for v in w] if f_["cur"] == "KRW" else 1 for k, w in bad_.items()})
 for (a, b), who in share.items(): meta[ids[a]]["shared"].append(dict(id=ids[b], n=b, who=sorted(set(who))))
 
 # ---- 오늘 변동 ----
@@ -1332,7 +1370,7 @@ aside h2{font-size:25px;line-height:1.25;letter-spacing:-.02em;margin:0 0 2px}as
 a{color:inherit;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px}a:hover{color:var(--dn)}
 #day,#ppl,#ov{flex:1;overflow:auto;padding:0 24px 48px}#day>div,#ov>div{max-width:1400px}#ppl>div{max-width:760px}
 #day h2{font-size:20px;letter-spacing:-.02em;margin:28px 0 8px}
-.un{color:var(--un);font-size:12.5px;font-weight:700;margin-left:6px;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.p h2 .by{font-size:15px;font-weight:400;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.uw{margin-top:12px;border-left:3px solid var(--un);padding-left:12px}.uw>summary{color:var(--un);font-weight:700}
+.wt+.wt{margin-top:8px}.un{color:var(--un);font-size:12.5px;font-weight:700;margin-left:6px;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.p h2 .by{font-size:15px;font-weight:400;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.uw{margin-top:12px;border-left:3px solid var(--un);padding-left:12px}.uw>summary{color:var(--un);font-weight:700}
 .p{border-top:1px solid var(--rule);padding:14px 0 22px}.p h2{font-size:20px;margin:0}.p h2 .tg{color:var(--up);font-family:'Noto Sans KR','Malgun Gothic',sans-serif}
 .c{margin-top:12px}.c b{display:block}.lnk{border:0;background:none;padding:8px 0;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px}
 .row{display:grid;gap:0 16px;align-items:baseline;width:100%;border:0;border-bottom:1px solid var(--line);background:none;padding:7px 0;text-align:left}button.row:hover,div.row:not(.th):hover{background:var(--sub)}
@@ -1443,20 +1481,22 @@ function fit(){const st=$('stage'),top=Math.max(64,document.querySelector('.bar'
 function zoom(f,px,py){const r=$('stage').getBoundingClientRect();px??=r.width/2;py??=r.height/2;const nw=view[2]/f;if(nw<r.width/3||nw>r.width*6)return;const ux=view[0]+px/r.width*view[2],uy=view[1]+py/r.height*view[3];view=[ux-(ux-view[0])/f,uy-(uy-view[1])/f,view[2]/f,view[3]/f];setV()}
 const list=(a,up)=>a.map(e=>`<div class="r"><button data-id="${E(up?e.s:e.t)}">${E(G.get(up?e.s:e.t).n)}${up&&e.g?'<span class="tg">최대주주</span>':up&&e.m?'<span class="tg">특관</span>':''}</button><span>${PE(e)}</span><div class="m">${J([e.d,e.w])}${X(e)}${e.rc?`<br>신고 때는 ${P(e.rc)}였고, 그 뒤 늘어난 주식 수로 다시 계산한 값입니다.`:''}${e.all?`<br>전환사채 등까지 합치면 ${P(e.all)}`:''}${e.deal?'<br>최대주주 지분을 사기로 계약만 한 상태입니다.':e.pot?'<br>지금은 주식이 아니라 전환사채 등으로 갖고 있습니다.':''}${e.f5?`<br>5% 보고 합산 ${P(e.f5[0])}, ${E(e.f5[1])}${L(e.f5[2])}`:''}</div></div>`).join('');
 function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>e.c).length;let h=`<h2>${E(n.n)}</h2><div class="m">${J([KIND[n.k],n.m,n.code])}</div>`;const xs=[...rest].sort(big2);
+ if(co?.late||co?.loss){const L_=co.loss,am=(k,t)=>L_[k]?.map?`<br>${t} ${L_[k].map(E).join(', ')}`:'';
+  h+=`<div class="note">${(co.late||[]).map(k=>`<div class="wt"><b>${E(k.y)} 납입일 ${k.n}번 연기${k.off?' 뒤 철회':''}</b><div class="m">처음 ${E(k.a)}, ${k.off?'마지막':k.wait?'지금':'마지막'} ${E(k.b)}${L(k.no)}</div></div>`).join('')}${L_?`<div class="wt"><b>3년 연속 ${L_.op&&L_.net?'영업적자와 순손실':L_.op?'영업적자':'순손실'}</b><div class="m">${L_.y-2}~${L_.y}년 사업보고서, ${L_.own?'별도':'연결'} 기준${am('op','영업손실')}${am('net','순손실')}</div></div>`:''}</div>`}
+ const cv=co?.cvt||[],dl=cv.filter(k=>k[3]==='deal'),cx=cv.filter(k=>k[3]!=='deal');
+ if(dl.length)h+=`<div class="note"><b>최대주주가 바뀔 예정</b><br>최대주주 지분을 사기로 계약한 곳입니다. 잔금을 치르기 전이라 지금 지분에는 넣지 않았습니다.${dl.map(k=>`<br>${E(k[0])} ${P(k[1])} (${E(k[2])} 보고)`).join('')}</div>`;
+ if(co?.chk?.length)h+=`<div class="note"><b>최대주주 확인 필요</b><br>5% 보고에서 최대주주 측보다 많은 주식을 신고한 곳이 있습니다.${co.chk.map(k=>`<br>${E(k[0])} ${P(k[1])} (${E(k[2])})`).join('')}</div>`;
  const main=topOf(cur),sd=side_(cur);if(main)h+=`<p class="big">최대주주<br><b>${E(G.get(main.s).n)}</b> ${sd?`외 특관 ${sd.ms.length}명 <strong>${P(sd.sum)}</strong>`:PE(main)}</p>${sd?`<div>${E(G.get(main.s).n)} 본인 ${PE(main)}</div>`:''}${co?.side?.all?`<div class="m">전환사채 등까지 합치면 ${P(co.side.all)} (${E(co.side.ad)} 5% 보고)${L(co.side.an)}</div>`:''}`;
  const ch=[],sn=new Set([cur]);for(let e=main;e&&!sn.has(e.s);e=topOf(e.s)){ch.push(e);sn.add(e.s)}
  if(ch.length>1)h+=`<h3>맨 위까지 따라가기</h3>`+ch.map((e,i)=>`<div class="r"><button data-id="${E(e.s)}">${i+1}. ${E(G.get(e.s).n)}</button><span>${PE(e)}</span><div class="m">${E(G.get(e.t).n)}의 최대주주${X(e)}</div></div>`).join('')+(G.get(ch.at(-1).s).k==='person'?'':'<p class="m">그 위 주주는 수집된 자료에 없습니다. 확인이 필요합니다.</p>');
- if(co?.chk?.length)h+=`<div class="note"><b>최대주주 확인 필요</b><br>5% 보고에서 최대주주 측보다 많은 주식을 신고한 곳이 있습니다.${co.chk.map(k=>`<br>${E(k[0])} ${P(k[1])} (${E(k[2])})`).join('')}</div>`;
  if(co?.old?.length)h+=`<details class="note"><summary>계산에서 뺀 옛 신고 ${co.old.length}건</summary><div class="m">그 뒤 최대주주가 바뀌었거나 지분 합계가 100%를 넘어, 이미 팔았거나 비율이 줄어든 것으로 보고 그림에서 뺐습니다. 지금 지분은 확인이 필요합니다.</div>${co.old.map(k=>`<div>${E(k[0])} ${P(k[1])} <span class="m">(${E(k[2])} 기준)</span>${L(k[3])}</div>`).join('')}</details>`;
  if(co?.ex?.length)h+=`<div class="note"><b>최근 공시로 바뀐 주주</b>${co.ex.map(k=>`<br>${E(k[0])} ${P(k[1])}에서 ${P(k[2])}로 (${E(k[3])})${L(k[4])}`).join('')}</div>`;
- const cv=co?.cvt||[],dl=cv.filter(k=>k[3]==='deal'),cx=cv.filter(k=>k[3]!=='deal');
- if(dl.length)h+=`<div class="note"><b>최대주주가 바뀔 예정</b><br>최대주주 지분을 사기로 계약한 곳입니다. 잔금을 치르기 전이라 지금 지분에는 넣지 않았습니다.${dl.map(k=>`<br>${E(k[0])} ${P(k[1])} (${E(k[2])} 보고)`).join('')}</div>`;
  if(cx.length)h+=`<div class="note"><b>주식으로 바꾸면 최대주주보다 많아지는 곳</b><br>전환사채 같은 채권을 가진 곳입니다. 보고 뒤에 갚거나 팔았을 수 있습니다.${cx.map(k=>`<br>${E(k[0])} ${P(k[1])} (${E(k[2])} 보고${k[3]?', 지금 주식은 '+P(k[3]):''})`).join('')}</div>`;
  if(n.q)h+=`<div class="note"><b>동일인 확인 필요</b><br>${E(n.q)}</div>`;
  if(cyc)h+=`<p class="warn">순환·상호출자 고리에 들어 있습니다.</p>`;
  if(xs.length)h+=`<details class="note"><summary>그림에서 뺀 서로의 지분 ${xs.length}건</summary><div class="m">그림에 나온 회사끼리 갖고 있는 지분입니다. 선이 겹쳐 읽기 어려워 표로 옮겼습니다.</div>${xs.map(e=>`<div class="r"><b>${E(G.get(e.s).n)}</b><span>${PE(e)}</span><div class="m">${E(G.get(e.t).n)} 지분${X(e)}</div></div>`).join('')}</details>`;
  if(n.i.length)h+=`<h3>주주 ${n.i.length}</h3>`+(sd?`<details class="sd"><summary><span>${E(G.get(main.s).n)} 외 특관 ${sd.ms.length}명</span><b>${P(sd.sum)}</b></summary>${list([main,...sd.ms],1)}</details>`+list(n.i.filter(e=>e!==main&&!sd.ms.includes(e)),1):list(n.i,1));if(n.o.length)h+=`<h3>${n.k==='person'?'보유 지분':'출자한 곳'} ${n.o.length}</h3>`+list(n.o,0);
- const cb=D.cb?.[cur];if(cb){const one=c=>`<div class="r"><b>${E(c.y)}</b><span>${E(c.t)}</span><div class="m">${E(c.d)} 결정${c.pay?', 납입 예정 '+E(c.pay):''}${c.fx?', '+E(c.fx)+' 정정본':''}${L(c.no)}${c.ask?'<br><b style="color:var(--up)">철회·취소 언급 있음, 확인 필요</b>':''}${c.w.slice(0,20).map(w=>`<br><button data-p="${E(w[0])}" style="font-weight:600">${E(w[0])}</button> ${J([w[1],w[2]])}`).join('')}${c.w.length>20?`<br>외 ${c.w.length-20}곳`:''}</div></div>`;
+ const cb=D.cb?.[cur];if(cb){const one=c=>`<div class="r"><b>${E(c.y)}</b><span>${E(c.t)}</span><div class="m">${E(c.d)} 결정${c.pay?', 납입 예정 '+E(c.pay):''}${c.lt?` (${c.lt}번 연기)`:''}${c.fx?', '+E(c.fx)+' 정정본':''}${L(c.no)}${c.ask?'<br><b style="color:var(--up)">철회·취소 언급 있음, 확인 필요</b>':''}${c.w.slice(0,20).map(w=>`<br><button data-p="${E(w[0])}" style="font-weight:600">${E(w[0])}</button> ${J([w[1],w[2]])}`).join('')}${c.w.length>20?`<br>외 ${c.w.length-20}곳`:''}</div></div>`;
   h+=`<h3>메자닌/증자 인수자 ${cb.length}건</h3><p class="m" style="margin:0 0 6px">발행 결정 공시 기준입니다. 실제 납입 여부는 따로 확인하세요.</p>`+cb.slice(0,4).map(one).join('')+(cb.length>4?`<details><summary>${cb.length-4}건 더 보기</summary>${cb.slice(4).map(one).join('')}</details>`:'')}
  if(co?.shared?.length)h+=`<h3>임원이 겹치는 회사</h3>`+co.shared.map(s=>`<div class="r"><button data-id="${E(s.id)}">${E(s.n)}</button><span></span><div class="m">${s.who.map(E).join(', ')}</div></div>`).join('');
  if(co)h+=`<p><button class="lnk" data-co="${E(n.n)}">이 회사 임원 보기</button></p>`;else if(n.k!=='person')h+=`<p class="m">${[...n.i,...n.o].some(e=>e.add)?'이 회사는 공시와 보도로 일부 관계만 보완했습니다. 빠진 주주나 출자가 있을 수 있습니다.':'이 법인의 주주와 출자 현황은 따로 수집하지 않았습니다. 수집한 회사의 공시에 나온 관계만 보입니다.'}</p>`;
