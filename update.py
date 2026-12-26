@@ -151,11 +151,18 @@ def filings(cc, ty, bgn, end=None):               # 공시 목록 (정정공시 
 
 ISSUE = re.compile(r"(?:전환사채|신주인수권부사채|교환사채)권?발행결정|유(?:상증자|무상증자)결정")
 WATCH = re.compile(r"사업보고서|반기보고서|분기보고서|대량보유|최대주주|소유상황|발행결정|증자결정|철회")
+def quiet(at):                          # 지난번에 받은 뒤로 공시가 올라올 시간(평일 오전 7시~오후 8시)이 없었는지
+    kst = ZoneInfo("Asia/Seoul"); a, n = datetime.datetime.fromtimestamp(at, kst), datetime.datetime.now(kst); d = a.date()
+    if n < a or (n - a).days > 5: return False
+    while d <= n.date():
+        if d.weekday() < 5 and a < datetime.datetime(d.year, d.month, d.day, 20, tzinfo=kst) and n > datetime.datetime(d.year, d.month, d.day, 7, tzinfo=kst): return False
+        d += datetime.timedelta(days=1)
+    return True
 def periodic(cc, code):
     path = f"{SAVE}/받은자료/정기_{code}.json.gz"
     old = load(path); per = [p[2] for p in PERIODS]
     if not (old and old["years"] >= YEARS and "ele" in old and "b" in old and old.get("hp") == (cc in helper) and old.get("per") == per): old = None
-    if old and time.time() - old["at"] < 3 * 3600:
+    if old and (time.time() - old["at"] < 3 * 3600 or quiet(old["at"])):
         return old
     # 지난번 뒤로 새 공시가 있는지 한 번만 물어보고, 볼 만한 공시가 없으면 받아둔 자료를 그대로 씀.
     # 최근 이틀 공시는 DART 표 자료가 늦게 올라올 수 있어 다시 받고, 놓친 것이 없게 5~9일마다 전부 새로 받음
@@ -182,12 +189,20 @@ def periodic(cc, code):
 
 info, failed = {}, []
 halt = ""                               # 새 회사 수집을 여기서 멈춘 까닭
+def early(t):                           # 이미 화면에 있는 회사는 네 곳씩 동시에 확인. 결과나 오류는 아래에서 차례로 처리
+    try: return t[0], periodic(t[0], t[1][1])
+    except Exception as err: return t[0], err
+with ThreadPoolExecutor(4) as pool_: seen_ = dict(pool_.map(early, [t for t in targets.items() if t[0] not in extra - ready]))
+def got(cc, code):
+    if cc not in seen_: return periodic(cc, code)
+    if isinstance(seen_[cc], Exception): raise seen_[cc]
+    return seen_[cc]
 for i, (cc, (name, code)) in enumerate(sorted(targets.items(), key=lambda t: t[0] in extra - ready), 1):     # 이미 화면에 있는 회사부터
     fresh = cc in extra - ready
     if fresh and (halt or not room()): continue
     print(f"\r[1/2] 정기보고서와 공시 목록 {i}/{len(targets)} {name}" + " " * 20, end="")
     try:
-        info[cc] = periodic(cc, code)
+        info[cc] = got(cc, code)
     except Stop as err:
         if fresh: halt = str(err); continue
         save(use_file, used); raise RuntimeError(str(err)) from None
@@ -648,7 +663,7 @@ for k, name in enumerate(index, 1):
                 if no in part[b]: a.append(no)
         have_doc |= set(part["have"])
     if k % 10 == 0: print(f"\r  저장된 파일 여는 중 {k}/{len(index)}", end="")
-say(f"본문 파일 {len(index)}개 가운데 새로 해석한 것 {len(again)}개, 읽는 데 {time.time() - t_:.0f}초, 처음부터 {time.time() - START:.0f}초"); gc.enable()
+say(f"본문 파일 {len(index)}개 가운데 새로 해석한 것 {len(again)}개, 읽는 데 {time.time() - t_:.0f}초, 처음부터 {time.time() - START:.0f}초, 그 앞 단계 {t_ - START:.0f}초"); gc.enable()
 print(f"\n저장된 본문 파일 {len(index)}개" + (f", 이 가운데 {len(unread)}개는 읽지 못함" if unread else ""))
 if len(unread) > 5:
     raise RuntimeError("드라이브에 저장된 파일을 읽지 못했습니다. 처음부터 다시 받지 않도록 멈췄습니다. 런타임 → 런타임 연결 해제 및 삭제 후 다시 모두 실행을 누르세요.")
