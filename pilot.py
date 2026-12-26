@@ -1,6 +1,30 @@
 # 점검: 받아둔 자료로 화면 자료를 다시 만들어 이상한 곳이 있는지 숫자만 남김. 회사는 이름 대신 목록 순번(#)으로 적음. 새 자료는 받지 않음
 import hashlib, os
 if os.environ.get("ONLY") == "key": raise SystemExit
+if os.environ.get("ONLY") == "names":    # 주식으로 바뀌는 증권 공시가 어떤 제목으로 올라오는지 세어 봄 (회사 이름은 찍지 않음)
+    import re, io, zipfile, datetime, collections, requests
+    K = os.environ["DART_KEY"]; B = "https://opendart.fss.or.kr/api/"; t = datetime.date.today(); C = collections.Counter(); S = {}; calls = 0
+    P = re.compile(r"행사|전환|보호예수|의무보유|추가상장|주식매수선택권|우선주")
+    for k in range(6):
+        e = t - datetime.timedelta(days=15 * k); b = e - datetime.timedelta(days=14); pg = 1
+        while True:
+            d = requests.get(B + "list.json", params=dict(crtfc_key=K, pblntf_ty="I", bgn_de=b.strftime("%Y%m%d"), end_de=e.strftime("%Y%m%d"), last_reprt_at="N", page_no=pg, page_count=100), timeout=60).json(); calls += 1
+            for r in d.get("list", []):
+                m = re.sub(r"\(제?\s*\d+.*?\)", "(회차)", r["report_nm"].strip())
+                if P.search(m) and r["corp_cls"] in "YK": C[m] += 1; S.setdefault(re.sub(r"\[.*?\]|\(.*?\)|\s", "", m), []).append(r["rcept_no"])
+            if pg >= int(d.get("total_page") or 1): break
+            pg += 1
+    print("조회", calls)
+    for m, n in C.most_common(70): print(n, m)
+    for m, v in S.items():
+        if not re.search(r"행사|추가상장|보호예수|의무보유|전환주식|우선주", m): continue
+        for no in v[:2]:
+            z = zipfile.ZipFile(io.BytesIO(requests.get(B + "document.xml", params=dict(crtfc_key=K, rcept_no=no), timeout=60).content)); x = z.read(z.namelist()[0]); x = x.decode("utf-8", "replace") if b"utf-8" in x[:200].lower() else x.decode("cp949", "replace")
+            print("==", m)
+            for q in re.findall(r"<TR\b.*?</TR\s*>", x, re.S | re.I)[:26]:
+                c = [re.sub(r"<[^>]+>|&[a-z]+;|\s+", " ", w).strip()[:44] for w in re.findall(r"<T[DHUE]\b.*?</T[DHUE]\s*>", q, re.S | re.I)]
+                if c and not re.search(r"관련공시|회사와의|성명|대상자", c[0]): print("  ", " | ".join(c)[:230])
+    raise SystemExit
 if os.environ.get("ONLY") == "list":     # 잠가 둔 회사 목록이 풀리는지만 확인
     s = open("update.py", encoding="utf-8").read(); exec(s[:s.index("\n", s.index("EXTRA = {c for _"))]); print("LIST 회사", len(COMPANIES), "나중에 더한", len(EXTRA)); raise SystemExit
 # 시가총액: 공공데이터포털(금융위원회 주식시세정보)에서 가장 최근 거래일의 전 종목을 받아 스몰캡이 몇 곳인지 셈. 숫자만 남김
