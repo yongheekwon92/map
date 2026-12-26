@@ -40,3 +40,22 @@ if o_.returncode: raise SystemExit("잠그지 못함")
 b_ = base64.b64encode(open("r.enc", "rb").read()).decode()
 for i in range(0, len(b_), 4000): say("ENC " + b_[i:i+4000])
 say(f"CHKN {len(out_)}")
+# 두 회사 이름이 한 이름으로 붙은 것으로 보이는 곳과 그 근거 표 (이름은 잠가서만 남김)
+def glued(n_):
+    w = str(n_).split(); k = norm(n_)
+    if k in official: return ""
+    if len(w) > 1 and any(norm(x) in official for x in w): return "빈칸"
+    for i in range(3, len(k) - 2):
+        a, b = k[:i], k[i:]
+        if b.startswith(a) or (a in official and b in official): return "붙음"
+    return ""
+bad_ = {i: (n["n"], glued(n["n"])) for i, n in nodes.items() if n["k"] != "person" and glued(n["n"])}; ev_ = []
+for e in edges.values():
+    if e["s"] in bad_ or e["t"] in bad_: ev_.append(dict(s=nodes[e["s"]]["n"], t=nodes[e["t"]]["n"], p=e["p"], k=e["k"], d=e["d"], w=e["w"], r=e["r"]))
+subs_ = {no: dict(co=targets[need[no]["cc"]][0], name=parsed[no]["name"], subs=parsed[no]["subs"], members=parsed[no]["members"][:20]) for no in {x["r"] for x in ev_} if parsed.get(no)}
+open("r.gz", "wb").write(gzip.compress(json.dumps(dict(bad=list(bad_.values()), edges=ev_, subs=subs_), ensure_ascii=False, default=str).encode(), 9))
+o_ = subprocess.run("openssl cms -encrypt -binary -aes256 -in r.gz -outform DER -out r.enc c.pem".split(), capture_output=True, text=True)
+if o_.returncode: raise SystemExit("잠그지 못함")
+b_ = base64.b64encode(open("r.enc", "rb").read()).decode()
+for i in range(0, len(b_), 4000): say("EN2 " + b_[i:i+4000])
+say(f"CHKN2 {len(bad_)}")
