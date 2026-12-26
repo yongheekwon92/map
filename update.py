@@ -559,6 +559,14 @@ def parse_issue(x, title):
     T_ = re.sub(r"\s", "", title)
     d = dict(first=day(m.group(1)) if m else "", kind="신주인수권부사채" if "신주인수권부" in T_ else "교환사채" if "교환사채" in T_ else "전환사채" if "전환사채" in T_ else "유상증자", seq="", total=None, pay="", inv=[], subs=[], seen=0, off=0)
     why = re.sub(r"\s", "", text(corr or "")) if "정정" in title else ""
+    d["was"] = ""                       # 정정 전 납입일. 같은 날 여러 건을 결정한 회사에서 어느 건의 정정인지 찾는 데 씀
+    for t in re.findall(r"<TABLE(?=[\s>]).*?</TABLE\s*>", corr, re.S | re.I) if corr else []:
+        for r in grid(t):
+            c = [x_[1] for x_ in r]
+            if len(c) < 3 or d["was"]: continue
+            m = re.search(r"납\s*입\s*(?:기)?\s*일[^0-9]{0,20}(20\d\d\s*[년.\-/]\s*\d{1,2}\s*[월.\-/]\s*\d{1,2})", c[-2])
+            if m: d["was"] = day(m.group(1))
+            elif re.search(r"납입(?:기)?일", re.sub(r"\s", "", c[0])) and "정정전" not in re.sub(r"\s", "", c[-2]): d["was"] = day(c[-2])
     qty, price, inv = [], {}, None
     for t in re.findall(r"<TABLE(?=[\s>]).*?</TABLE\s*>", body, re.S | re.I):
         flat = re.sub(r"\s", "", text(t)); g = [[c[1] for c in r] for r in grid(t)]; key = [[re.sub(r"\s", "", c) for c in r] for r in g]
@@ -906,8 +914,17 @@ for no in sorted(issues):
         q["date"] = d["first"] or filed
         c = [o for o in prev if o["date"] == q["date"]]
         ns_ = {norm(corp_name(i["name"])) for i in d["inv"]}
-        o = next((o for o in reversed(c) if d["seq"] and o["d"]["seq"] == d["seq"]), None) or next((o for o in reversed(c) if ns_ & {norm(corp_name(i["name"])) for i in o["d"]["inv"]}), None) \
-            or (c[-1] if len({o["root"] for o in c}) == 1 and not (d["seq"] and c[-1]["d"]["seq"]) else None)
+        tip = {}
+        for o in c: tip[o["root"]] = o                              # 결정별 마지막 공시
+        def fit(o):                                                 # 같은 결정일 만한 정도: 회차, 정정 전 납입일, 금액, 인수자
+            e = o["d"]
+            if d["seq"] and e["seq"] and d["seq"] != e["seq"]: return 0
+            return 6 * bool(d["seq"] and d["seq"] == e["seq"]) + (4 * (e["pay"] == d["was"]) if d["was"] else 3 * bool(d["pay"] and e["pay"] == d["pay"])) + 2 * bool(d["total"] and e["total"] == d["total"]) \
+                + 2 * bool(ns_ & {norm(corp_name(i["name"])) for i in e["inv"]}) + bool(ns_ & {norm(corp_name(i["name"])) for z in c if z["root"] == o["root"] for i in z["d"]["inv"]})
+        o = next(iter(tip.values())) if len(tip) == 1 and not (d["seq"] and next(iter(tip.values()))["d"]["seq"] not in ("", d["seq"])) else None
+        if not o and tip:
+            o = min(tip.values(), key=lambda o: (-fit(o), o["no"]))     # 똑같이 맞으면 가장 오래 안 고친 결정
+            if not fit(o): o = None
         if o: q["root"] = o["root"]
     prev.append(q); issue[q["root"]] = q
 # 납입일을 몇 번 미뤘는지: 같은 결정의 정정공시를 순서대로 보고 납입일이 뒤로 간 횟수를 셈
