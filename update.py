@@ -1508,7 +1508,7 @@ if caps.get("v"):
     since_ = str(today - datetime.timedelta(days=365)); amt_ = {k: sum(i["amt"] or 0 for q in issue if norm(q["co"]) == k and q["date"] >= since_ for i in q["d"]["inv"]) / 1e8 for k in data["cap"]["v"]}
     say(f"시총: {caps['d']} 종가, {len(data['cap']['v'])}곳 (못 찾은 곳 {len(targets) - len(helper) - len(data['cap']['v'])}), 1년 메자닌/증자가 시총의 30% 넘는 곳 {sum(amt_[k] > .3 * v for k, v in data['cap']['v'].items())}, 100% 넘는 곳 {sum(amt_[k] > v for k, v in data['cap']['v'].items())}")
 if MANUAL["start"] in meta: data["start"] = MANUAL["start"]
-PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>스몰캡 지도</title>
+PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>거버맵스</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/700.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/nanum-myeongjo@5/800.css">
 <style>
 :root{--bg:#fff;--sub:#f4f4f4;--ink:#000;--mut:#5c5c5c;--line:#d6d6d6;--rule:#000;--up:#c8102e;--dn:#0b4ea2;--un:#a85a00;--dl:#b8106e;--ac:#22643f;--hl:#e4f0e6;--hl2:#f3f8f3;color-scheme:light}
@@ -1602,10 +1602,14 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 .gr{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px}.gr b{flex:0 1 auto;min-width:4.2em}.gr span{text-align:right}.gr .m{display:block;margin:0}
 @media(max-width:480px){.bar{gap:4px;right:12px}.bar button{padding-left:7px;padding-right:7px;white-space:nowrap}.bar select{padding-left:8px;padding-right:8px}.bar .ic{margin-left:3px}}
 @media(max-width:1000px){.gg{grid-template-columns:1fr}.gg>div+div{border-left:0;padding-left:0}.gg>div+div h2,.gg h2:first-child{margin-top:24px}.gg svg{max-height:none;min-height:0}#grp{padding:0 16px 40px}.gh p{margin:2px 0 0;flex-basis:100%}}
+/* 머리글: 이름과 메뉴 */
+header{padding:0;border:0}.mast{flex-wrap:nowrap;align-items:center;gap:16px;height:68px;padding:0 24px;border:0}h1{font:800 25px/1 'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;letter-spacing:-.055em}h1 button:hover{color:inherit}#info{margin-left:auto;font-size:13px;white-space:nowrap}#sgo{border:0;background:none;padding:8px;margin-right:-8px;line-height:0;color:var(--ink)}#sgo svg{width:21px;height:21px}#sgo[hidden]{display:none}
+.nav{padding:0 24px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.tabs{gap:36px;overflow-x:auto;scrollbar-width:none;margin-bottom:-1px}.tabs::-webkit-scrollbar{display:none}.tabs button{flex:none;padding:15px 1px 12px;border:0;border-bottom:4px solid transparent;font-size:16.5px;font-weight:500;letter-spacing:-.02em;line-height:1.5;color:var(--mut);white-space:nowrap}.tabs button:hover{color:var(--ink)}.tabs button[aria-pressed=true]{color:var(--ink);font-weight:800;border-color:var(--ink)}
+@media(max-width:820px){header{padding:0}.mast{height:56px;padding:0 16px;gap:10px}h1{font-size:22px}#info{font-size:12px}.nav{padding:0 16px}.tabs{gap:8px;justify-content:space-between}.tabs button{font-size:14.5px;letter-spacing:-.045em;padding:11px 0 9px;border-bottom-width:3px}}
 @media print{.nav,.bar,.zoom{display:none}}
 </style></head><body>
-<header><div class="mast"><h1><button id="home" title="첫 화면으로">스몰캡 지도</button></h1><span class="m" id="info"></span></div><div class="nav"><div class="tabs"><button id="t0" aria-pressed="false">최근 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button><button id="t5" aria-pressed="false" hidden>회사 찾기</button><button id="t6" aria-pressed="false" hidden>달력</button></div>
-<div class="s"><svg class="mg" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13 13l5 5" stroke="currentColor" stroke-width="1.7"/></svg><input id="q" type="search" placeholder="회사나 사람 이름" aria-label="회사나 사람 이름" autocomplete="off"><div id="sug"></div></div></div></header>
+<header><div class="mast"><h1><button id="home" title="첫 화면으로">거버맵스</button></h1><span class="m" id="info"></span><button id="sgo" aria-label="검색" title="검색"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M13 13l5 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button></div><div class="nav"><div class="tabs"><button id="t0" aria-pressed="false">최근 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button><button id="t5" aria-pressed="false" hidden>회사 찾기</button><button id="t6" aria-pressed="false" hidden>달력</button></div></div>
+<div id="sh" hidden><div class="s"><svg class="mg" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13 13l5 5" stroke="currentColor" stroke-width="1.7"/></svg><input id="q" type="search" placeholder="회사나 사람 이름" aria-label="회사나 사람 이름" autocomplete="off"><div id="sug"></div></div></div></header>
 <div class="demo" id="demo" hidden>디자인 견본입니다. 회사, 인물, 숫자는 모두 지어낸 것입니다.</div>
 <main id="hom"><div id="hb"><div id="hs"></div><div id="tl"></div></div></main>
 <main id="day" hidden><div><div class="q4"><section class="pn kr" id="q-r"></section><section class="pn kn" id="q-n"></section><section class="pn kb" id="q-b"></section>
@@ -1631,7 +1635,7 @@ const PE=e=>e.pref?'우선주':(e.deal?'계약 ':e.pot?'전환 시 ':'')+(e.est|
 const J=a=>[...new Set(a)].filter(x=>x&&x!=='-').map(x=>E(x).replaceAll(' · ',', ')).join(', '),P=p=>p==null?'미기재':(+p.toFixed(2))+'%';
 const G=new Map(D.nodes.map(n=>[n.id,{...n,i:[],o:[]}]));D.edges.forEach(e=>{G.get(e.s).o.push(e);G.get(e.t).i.push(e)});
 const big=(a,b)=>(b.g?1:0)-(a.g?1:0)||(b.m?1:0)-(a.m?1:0)||(b.p??-1)-(a.p??-1),big2=(a,b)=>(b.p??-1)-(a.p??-1);G.forEach(n=>{n.i.sort(big);n.o.sort(big2)});
-$('demo').hidden=!D.demo;$('exn').textContent=D.ver?D.ver+'입니다.':'';$('info').textContent=`${new Date(D.date+'T00:00:00').toLocaleDateString('ko-KR',{year:'numeric',month:'long',day:'numeric',weekday:'long'})} 기준, 상장사 ${D.companies}곳`;
+$('demo').hidden=!D.demo;$('exn').textContent=D.ver?D.ver+'입니다.':'';$('info').textContent=`${+D.date.slice(5,7)}월 ${+D.date.slice(8)}일 기준, 상장사 ${D.companies}곳`;
 const dark=matchMedia('(prefers-color-scheme:dark)');
 const pal=()=>dark.matches?{bg:'#1c1c1c',ink:'#f2f2f2',mut:'#ababab',edge:'#8a8a8a',red:'#ff7b7b',big:'#8fcfa6',top:['#26402f','#8fcfa6'],f:['#8fcfa6','#000'],listed:['#1c1c1c','#f2f2f2'],corp:['#1c1c1c','#777'],fund:['#36303f','#9a8bb0'],person:['#26344a','#7f9cc4']}
 :{bg:'#fff',ink:'#000',mut:'#5c5c5c',edge:'#8a8a8a',red:'#c8102e',big:'#22643f',top:['#e4f0e6','#22643f'],f:['#22643f','#fff'],listed:['#fff','#000'],corp:['#fff','#9a9a9a'],fund:['#f0ecf5','#a596b8'],person:['#eaf1f9','#93acca']};
@@ -1709,7 +1713,7 @@ function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>
   if(same.length)h+=`<p><button class="lnk" data-p="${E(n.n)}">이 이름의 기록 모두 보기</button></p>`}
  $('side').innerHTML=h;$('side').scrollTop=0}
 function go(id,back){if(!G.has(id))return;if(cur&&!back&&cur!==id)hist.push(cur);cur=id;open.clear();$('back').disabled=!hist.length;tab(1);draw();side()}
-const SB=$('q').parentElement,SH=SB.parentElement;function tab(k){(k===7?$('hs'):SH).appendChild(SB);$('hom').hidden=k!==7;$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('ov').hidden=k!==3;$('grp').hidden=k!==4;$('fnd').hidden=k!==5;$('cal').hidden=k!==6;$('t6').setAttribute('aria-pressed',k===6);$('t5').setAttribute('aria-pressed',k===5);$('t3').setAttribute('aria-pressed',k===3);$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1||k===4);$('t2').setAttribute('aria-pressed',k===2)}
+const SB=$('q').parentElement,SH=SB.parentElement;function tab(k){(k===7?$('hs'):SH).appendChild(SB);$('hom').hidden=k!==7;$('sgo').hidden=k===7;$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('ov').hidden=k!==3;$('grp').hidden=k!==4;$('fnd').hidden=k!==5;$('cal').hidden=k!==6;$('t6').setAttribute('aria-pressed',k===6);$('t5').setAttribute('aria-pressed',k===5);$('t3').setAttribute('aria-pressed',k===3);$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1||k===4);$('t2').setAttribute('aria-pressed',k===2)}
 // ---- 그룹 보기: 서로 지분이 돌고 도는 회사들만 모아 고리와 막대로 ----
 const CN=new Map;D.edges.forEach(e=>{if(e.c)for(const[a,b]of[[e.s,e.t],[e.t,e.s]]){if(!CN.has(a))CN.set(a,new Set);CN.get(a).add(b)}});
 let gs=null,gbox,GR;
@@ -1856,7 +1860,7 @@ $('q').onkeydown=e=>{if(e.key==='Enter')$('sug').querySelector('button')?.click(
 document.addEventListener('click',e=>{if(!e.target.closest('.s'))$('sug').innerHTML=''});
 dark.addEventListener('change',()=>{if(cur)draw(1);if(!$('grp').hidden)grpDraw()});addEventListener('resize',()=>{if(!$('map').hidden&&cur)fit()});
 const T=D.T,DT=d=>+d.slice(5,7)+'.'+(+d.slice(8,10));let days=7;
-$('t0').onclick=()=>tab(0);$('home').onclick=()=>{$('q').value='';$('sug').innerHTML='';tab(7);scrollTo(0,0)};
+$('t0').onclick=()=>tab(0);$('home').onclick=()=>{$('q').value='';$('sug').innerHTML='';tab(7);scrollTo(0,0)};$('sgo').onclick=()=>{$('home').click();$('q').focus()};
 const TOP=5,MR=(id,n,op)=>n>TOP?`<button class="mr" data-more="${id}">${op?'접기':`더보기 (${n-TOP}건 더)`}</button>`:'';let mvo=0;
 
 
