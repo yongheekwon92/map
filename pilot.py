@@ -14,19 +14,8 @@ if os.environ.get("ONLY") == "names":    # 주식으로 바뀌는 증권 공시�
                 if P.search(m) and r["corp_cls"] in "YK": C[m] += 1; S.setdefault(re.sub(r"\[.*?\]|\(.*?\)|\s", "", m), []).append(r["rcept_no"])
             if pg >= int(d.get("total_page") or 1): break
             pg += 1
-    def _bad(b, c):
-        try: b.decode(c); return False
-        except UnicodeDecodeError: return True
     print("조회", calls)
     for m, n in C.most_common(70): print(n, m)
-    for m, v in S.items():
-        if not re.search(r"(?:청구권|인수권|선택권)행사$", m): continue
-        for no in v[:3]:
-            z = zipfile.ZipFile(io.BytesIO(requests.get(B + "document.xml", params=dict(crtfc_key=K, rcept_no=no), timeout=60).content)); x = z.read(z.namelist()[0]); x = (lambda b: next(b.decode(c) for c in ("utf-8", "cp949", "latin-1") if not (lambda: [0 for _ in [0] if __import__("codecs").lookup(c) and _bad(b, c)])()))(x)
-            print("==", m)
-            for q in re.findall(r"<TR\b.*?</TR\s*>", x, re.S | re.I)[:26]:
-                c = [re.sub(r"<[^>]+>|&[a-z]+;|\s+", " ", w).strip()[:44] for w in re.findall(r"<T[DHUE]\b.*?</T[DHUE]\s*>", q, re.S | re.I)]
-                if c and not re.search(r"관련공시|회사와의|성명|대상자", c[0]): print("  ", " | ".join(c)[:230])
     raise SystemExit
 if os.environ.get("ONLY") == "list":     # 잠가 둔 회사 목록이 풀리는지만 확인
     s = open("update.py", encoding="utf-8").read(); exec(s[:s.index("\n", s.index("EXTRA = {c for _"))]); print("LIST 회사", len(COMPANIES), "나중에 더한", len(EXTRA)); raise SystemExit
