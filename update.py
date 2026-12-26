@@ -1518,7 +1518,7 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 @media(max-width:1000px){.gg{grid-template-columns:1fr}.gg>div+div{border-left:0;padding-left:0}.gg>div+div h2,.gg h2:first-child{margin-top:24px}.gg svg{max-height:none;min-height:0}#grp{padding:0 16px 40px}.gh p{margin:2px 0 0;flex-basis:100%}}
 @media print{.nav,.bar,.zoom{display:none}}
 </style></head><body>
-<header><div class="mast"><h1>스몰캡 지도</h1><span class="m" id="info"></span></div><div class="nav"><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button><button id="t5" aria-pressed="false" hidden>회사 찾기</button><button id="t6" aria-pressed="false" hidden>조달 달력</button></div>
+<header><div class="mast"><h1>스몰캡 지도</h1><span class="m" id="info"></span></div><div class="nav"><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button><button id="t5" aria-pressed="false" hidden>회사 찾기</button><button id="t6" aria-pressed="false" hidden>달력</button></div>
 <div class="s"><input id="q" type="search" placeholder="회사나 사람 이름" aria-label="회사나 사람 이름" autocomplete="off"><div id="sug"></div></div></div></header>
 <div class="demo" id="demo" hidden>디자인 견본입니다. 회사, 인물, 숫자는 모두 지어낸 것입니다.</div>
 <main id="day"><div><h2>최근 최대주주가 바뀐 회사</h2><div id="chg"></div>
