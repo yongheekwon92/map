@@ -1514,8 +1514,8 @@ if caps.get("v"):
 if MANUAL["start"] in meta: data["start"] = MANUAL["start"]
 PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>거버맵스</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/700.css"><style>
-:root{--bg:#fff;--sub:#f2f4f6;--ink:#191f28;--mut:#5f6976;--line:#e5e8eb;--rule:#cfd4da;--up:#e42939;--dn:#2272eb;--un:#a85a00;--dl:#8c1622;--ac:#08285a;--hl:#e3e9f3;--hl3:#d3ddec;--hl2:#e9edf2;--th:#fbfcfd;--zb:#f2f4f6;--tx:#333d4b;color-scheme:light}
-@media(prefers-color-scheme:dark){:root{--bg:#17171c;--sub:#25262d;--ink:#f2f3f5;--mut:#a3abb6;--line:#33353d;--rule:#4a4d57;--up:#ff6b76;--dn:#6ea8ff;--un:#f0b35a;--dl:#e98a86;--ac:#a9c4f2;--hl:#24324d;--hl3:#2f4063;--hl2:#2e3038;--th:#1c1d23;--zb:#202127;--tx:#dfe3e8;color-scheme:dark}}
+:root{--bg:#fff;--sub:#f2f4f6;--ink:#191f28;--mut:#5f6976;--line:#e5e8eb;--rule:#cfd4da;--up:#e42939;--dn:#2272eb;--un:#a85a00;--dl:#8c1622;--ac:#08285a;--hl:#e3e9f3;--hl0:#eff3f9;--hl2:#e9edf2;--th:#fbfcfd;--zb:#f2f4f6;--tx:#333d4b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#17171c;--sub:#25262d;--ink:#f2f3f5;--mut:#a3abb6;--line:#33353d;--rule:#4a4d57;--up:#ff6b76;--dn:#6ea8ff;--un:#f0b35a;--dl:#e98a86;--ac:#a9c4f2;--hl:#24324d;--hl0:#1e2637;--hl2:#2e3038;--th:#1c1d23;--zb:#202127;--tx:#dfe3e8;color-scheme:dark}}
 *{box-sizing:border-box}html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;word-break:keep-all;overflow-wrap:anywhere;display:flex;flex-direction:column}
 button,input,select{font:inherit;color:inherit;border-radius:0}button{cursor:pointer}
@@ -1640,7 +1640,7 @@ button.row:hover,div.row:not(.th):hover,#ovl>details>summary:hover{background:va
 #ck{margin:4px 0 10px}#ck .sp{border-left:0;padding-left:12px;margin-left:15px}#ck .sp::before{content:'';position:absolute;left:-12px;top:7px;bottom:7px;width:1px;background:var(--rule)}#mvs .hd{align-items:center;gap:6px 10px}
 @media(max-width:820px){.fk{gap:6px}.fk label,#ofl,#mvs .hd label{padding:4px 10px;font-size:13px}#ck .sp{margin-left:0;padding-left:10px}#ck .sp::before{display:none}}
 /* 첫 화면도 남색 계열 */
-#tl button{background:var(--hl)}#tl .a,#tl b{color:var(--ac)}#tl button:hover:enabled,#tl [aria-expanded=true]{background:var(--hl3)}#hs .s input:focus-visible{border-color:var(--ac)}#hs .mg{color:var(--ac)}
+#tl button{background:var(--hl0)}#tl button:hover:enabled,#tl [aria-expanded=true]{background:var(--hl)}#hs .s input:focus-visible{border-color:var(--ac)}#hs .mg{color:var(--ac)}
 @media print{.tabs,#mn,#sh,.bar,.zoom{display:none}}
 </style></head><body>
 <header><div class="mast"><button id="mn" aria-label="메뉴" title="메뉴" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 5.5h17M3.5 12h17M3.5 18.5h17" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></button><h1><button id="home" title="첫 화면으로">거버맵스</button></h1><div class="tabs"><button id="t6" aria-pressed="false" hidden>달력</button><button id="t0" aria-pressed="false">최근 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t5" aria-pressed="false" hidden>회사 찾기</button></div><span class="m" id="info"></span><div id="sh"><div class="s"><svg class="mg" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13 13l5 5" stroke="currentColor" stroke-width="1.7"/></svg><input id="q" type="search" placeholder="회사나 사람 이름" aria-label="회사나 사람 이름" autocomplete="off"><div id="sug"></div></div></div></div></header>
