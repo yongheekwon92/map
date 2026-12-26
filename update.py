@@ -101,8 +101,10 @@ if _u and _u.get("day") == used["day"]: used["n"] = _u["n"]
 print("DART 접속 중...")
 corp_file = SAVE + "/받은자료/회사목록.zip"
 try:
-    raw = fetch("corpCode.xml").content
-    if raw.startswith(b"PK"): open(corp_file, "wb").write(raw)
+    age = time.time() - os.path.getmtime(corp_file) if os.path.exists(corp_file) else 1e9
+    raw = open(corp_file, "rb").read() if age < 20 * 3600 or age < 72 * 3600 and today.weekday() > 4 else b""      # 하루에 한 번만 새로 받음 (주말에는 금요일 것)
+    if not raw.startswith(b"PK"): age = 1e9; raw = fetch("corpCode.xml").content
+    if raw.startswith(b"PK") and age == 1e9: open(corp_file, "wb").write(raw)
 except RuntimeError:                    # 회사 목록은 거의 안 바뀌므로 저장해 둔 것으로 대신함
     if not os.path.exists(corp_file): raise
     raw = open(corp_file, "rb").read()
