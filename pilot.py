@@ -73,9 +73,10 @@ if os.environ.get("ONLY") == "score" and cap:
         print(f"SCORE {lo}점 이상 새 회사 {len(s)}곳, 경영권 공시 있음 {sum(ctl(new[c][1]) for c in s)}, 1천억 미만 {sum(won(main[c]) < 10 ** 11 for c in s)}, 1~3천억 {sum(10 ** 11 <= won(main[c]) < 3 * 10 ** 11 for c in s)}, 경영권 공시 있고 3천억 미만 {sum(ctl(new[c][1]) and won(main[c]) < 3 * 10 ** 11 for c in s)}")
     print("SCORE 경영권 공시 있는 새 회사 전체", sum(ctl(v[1]) for v in new.values()), "증자만 있는 곳", sum(set(v[1]) == {"증자"} for v in new.values()))
 if os.environ.get("ONLY") == "cand": exec(compile(open("cand.py", encoding="utf-8").read(), "cand.py", "exec"))
-if os.environ.get("ONLY"): raise SystemExit
+if os.environ.get("ONLY") not in (None, "", "chk"): raise SystemExit
 src = open("update.py", encoding="utf-8").read(); k = "START, DAY_CAP, TIME_CAP = time.time(), 15000, 4 * 3600"; assert src.count(k) == 1
 exec(compile(src.replace(k, "START, DAY_CAP, TIME_CAP = time.time(), 0, 0"), "update.py", "exec"))
+if os.environ.get("ONLY") == "chk": exec(compile(open("chk.py", encoding="utf-8").read(), "chk.py", "exec")); raise SystemExit
 code = {n["id"]: n.get("code") for n in data["nodes"]}; mine = sorted({c for _, c in COMPANIES}); no = lambda t: mine.index(code[t]) if code.get(t) in mine else -1
 into = {}
 for e in data["edges"]: into.setdefault(e["t"], []).append(e)
