@@ -27,7 +27,7 @@ yLRsJMRNJun4nrUW31ThBYSKfw==
 """
 code_ = {n["id"]: n.get("code") for n in data["nodes"]}; name_ = {n["id"]: n["n"] for n in data["nodes"]}; out_ = []
 for t, m in data["meta"].items():
-    if not m.get("chk"): continue
+    if not m.get("chk") and not m.get("cvt"): continue
     cc = next((c for c, v in targets.items() if v[1] == code_.get(t)), None)
     out_.append(dict(co=m["co"], code=code_.get(t), meta=m, verdict=next((v for v in verdict if v["회사"] == m["co"]), None),
         edges=[dict(e, name=name_.get(e["s"])) for e in data["edges"] if e["t"] == t],
