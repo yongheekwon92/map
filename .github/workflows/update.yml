@@ -17,6 +17,7 @@ jobs:
     env:
       DART_KEY: ${{ secrets.DART_KEY }}
       PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
+      VIEW_PASSWORD: ${{ secrets.VIEW_PASSWORD }}
       MY_LIST: ${{ secrets.MY_LIST }}
       PYTHONUNBUFFERED: "1"
     steps:
