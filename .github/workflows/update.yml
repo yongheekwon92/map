@@ -19,6 +19,7 @@ jobs:
       PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
       VIEW_PASSWORD: ${{ secrets.VIEW_PASSWORD }}
       MY_LIST: ${{ secrets.MY_LIST }}
+      DATA_KEY: ${{ secrets.DATA_KEY }}
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4

@@ -31,7 +31,7 @@ say, print = print, lambda *a, **k: None      # 실행 기록은 공개되므로
 
 
 #@title 2. 공시 수집 (끊기면 다시 '모두 실행'을 누르세요. 이어서 받습니다)
-import os, requests, zipfile, io, re, time, datetime, json, gzip, glob, html, threading
+import urllib.parse, os, requests, zipfile, io, re, time, datetime, json, gzip, glob, html, threading
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
@@ -204,6 +204,31 @@ def yearly():
     except (RuntimeError, KeyError, ValueError): return old.get("v") or {}
     save(path, dict(year=last, at=time.time(), ids=ids_, v=v)); return v
 profit = yearly()
+
+# ---- 시가총액: 공공데이터포털(금융위원회 주식시세정보)에서 가장 최근 거래일 종가. 이미 받은 날짜면 건너뛰고, 못 받으면 지난번 것을 씀 ----
+def market():
+    path = f"{SAVE}/받은자료/시총.json.gz"; old = load(path) or {}; t0 = time.time()
+    key = urllib.parse.unquote(os.environ.get("DATA_KEY", "").strip())
+    if not key: return old
+    url = "https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3"
+    for back in range(1, 12):
+        day = today - datetime.timedelta(days=back)
+        if str(day) <= old.get("d", ""): return old
+        if day.weekday() > 4: continue
+        items, page, total = [], 1, 1
+        while len(items) < total and page < 9:
+            b = None
+            for n in range(3):           # 접속이 자주 끊겨 쉬었다 다시 시도. 주소에 인증키가 들어가므로 오류 내용은 남기지 않음
+                if time.time() - t0 > 240: say("시총: 시간이 오래 걸려 지난번 것을 씀"); return old
+                try: b = requests.get(url, params=dict(serviceKey=key, numOfRows=1000, pageNo=page, resultType="json", basDt=day.strftime("%Y%m%d")), timeout=(15, 60)).json()["response"]["body"]; break
+                except Exception as err: say("시총 다시 시도", type(err).__name__); time.sleep(4 + 4 * n)
+            if b is None: return old
+            total = int(b.get("totalCount") or 0); got_ = (b.get("items") or {}).get("item") or []; items += got_; page += 1
+            if not got_: break
+        if items and len(items) >= total:
+            new = dict(d=str(day), v={i["srtnCd"][-6:]: int(i["mrktTotAmt"]) for i in items if i.get("mrktTotAmt")}); save(path, new); return new
+    return old
+caps = market()
 
 info, failed = {}, []
 halt = ""                               # 새 회사 수집을 여기서 멈춘 까닭
@@ -1344,6 +1369,10 @@ feed = [f for f in feed if f["i"] not in hp]; big = [b for b in big if b["i"] no
 web = [e for e in edges.values() if e.get("web")]
 data = dict(cb=cbs, nodes=list(nodes.values()), edges=list(edges.values()), meta=meta, date=str(today), companies=len(targets) - len(helper), people=sorted(people.values(), key=lambda p: (p["name"], p["birth"] or "9")), holders=H,
     T=dict(l=feed, big=sorted(big, key=lambda b: b["d"], reverse=True)), ver=f"손으로 넣은 관계 {len(hand)}건 (공시 {len(hand) - len(web)}, 보도 {len(web)})" + (" · 시험 실행" if 시험실행 else ""))
+if caps.get("v"):
+    data["cap"] = dict(d=caps["d"], v={n["id"]: round(caps["v"][n["code"]] / 1e8) for n in nodes.values() if n["id"] in meta and n.get("code") not in {targets[c][1] for c in helper} and caps["v"].get(n.get("code"))})
+    since_ = str(today - datetime.timedelta(days=365)); amt_ = {k: sum(i["amt"] or 0 for q in issue if norm(q["co"]) == k and q["date"] >= since_ for i in q["d"]["inv"]) / 1e8 for k in data["cap"]["v"]}
+    say(f"시총: {caps['d']} 종가, {len(data['cap']['v'])}곳 (못 찾은 곳 {len(targets) - len(helper) - len(data['cap']['v'])}), 1년 메자닌/증자가 시총의 30% 넘는 곳 {sum(amt_[k] > .3 * v for k, v in data['cap']['v'].items())}, 100% 넘는 곳 {sum(amt_[k] > v for k, v in data['cap']['v'].items())}")
 if MANUAL["start"] in meta: data["start"] = MANUAL["start"]
 PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>스몰캡 지도</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/700.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/nanum-myeongjo@5/800.css">
@@ -1385,7 +1414,7 @@ aside h2{font-size:25px;line-height:1.25;letter-spacing:-.02em;margin:0 0 2px}as
 .note{border-left:3px solid var(--rule);padding:0 0 0 11px;margin:16px 0 0;font-size:13px}
 .tg{font-size:12px;font-weight:700;margin-left:7px}
 a{color:inherit;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px}a:hover{color:var(--dn)}
-#day,#ppl,#ov{flex:1;overflow:auto;padding:0 24px 48px}#day>div,#ov>div{max-width:1400px}#ppl>div{max-width:760px}
+#day,#ppl,#ov,#fnd{flex:1;overflow:auto;padding:0 24px 48px}#day>div,#ov>div,#fnd>div{max-width:1400px}#ppl>div{max-width:760px}
 #day h2{font-size:20px;letter-spacing:-.02em;margin:28px 0 8px}
 .wt+.wt{margin-top:8px}.un{color:var(--un);font-size:12.5px;font-weight:700;margin-left:6px;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.p h2 .by{font-size:15px;font-weight:400;font-family:'Noto Sans KR','Malgun Gothic',sans-serif}.uw{margin-top:12px;border-left:3px solid var(--un);padding-left:12px}.uw>summary{color:var(--un);font-weight:700}
 .p{border-top:1px solid var(--rule);padding:14px 0 22px}.p h2{font-size:20px;margin:0}.p h2 .tg{color:var(--up);font-family:'Noto Sans KR','Malgun Gothic',sans-serif}
@@ -1402,16 +1431,19 @@ a{color:inherit;text-decoration:underline;text-decoration-color:var(--mut);text-
 #chg .row:not(.th) .now{justify-self:start;background:var(--hl);padding:0 5px;margin-left:-5px}.big b{display:inline-block;line-height:1.3;background:var(--hl);padding:5px 6px 1px;margin-left:-6px}.r .tg{background:var(--hl);padding:0 5px}.row.th{background:var(--hl2)}.note{border-left-color:var(--ac)}#chg .row:not(.th) .now,.big b,.r .tg{color:var(--ac)}.mast{border-bottom-color:var(--ac)}
 button.row:hover,div.row:not(.th):hover,#ovl>details>summary:hover,#sug button:hover,#sug button:focus{background:var(--hl2)!important}
 .sd{border-bottom:1px solid var(--line)}.sd>summary{padding:7px 0;color:var(--ac);font-weight:700;text-decoration:none;cursor:pointer}.sd>summary b{float:right;color:var(--ink)}.sd[open]{border-left:3px solid var(--hl);padding-left:10px}.sd .r:last-child{border-bottom:0}
+aside h2 .cd{font:400 14px 'Noto Sans KR','Malgun Gothic',sans-serif;letter-spacing:0;color:var(--mut);margin-left:4px;white-space:nowrap}.cap{margin:5px 0 0}.cap b{font-size:16px}
+.fk{display:flex;flex-wrap:wrap;gap:4px 16px}#fo .row{grid-template-columns:minmax(120px,1.1fr) 100px 100px 110px minmax(150px,1.3fr) minmax(150px,1.3fr)}#fo .th button{border:0;background:none;padding:0;color:var(--mut);font-size:12.5px;text-align:right}#fo .th [aria-pressed=true]{color:var(--ac);font-weight:700}#fo .wy,#fo .th span:nth-child(5){padding-left:18px}#fo .hi{color:var(--ac);font-weight:700}.seg .m{font-weight:400}
 .foot{margin:44px 0 0;padding-top:8px;border-top:1px solid var(--rule)}
 summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px}[hidden]{display:none!important}
 .ob{display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center;margin:16px 0 8px}
 #ovl{border-top:1px solid var(--rule)}#ovl>details{border-bottom:1px solid var(--line)}#ovl>details[open]{border-bottom-color:var(--rule)}
 #ovl>details>summary{display:grid;grid-template-columns:minmax(120px,230px) 50px 1fr;gap:0 16px;align-items:baseline;padding:7px 0;list-style:none;text-decoration:none}#ovl>details>summary::-webkit-details-marker{display:none}#ovl>details>summary:hover{background:var(--sub)}
 #ovl summary em{font-style:normal;font-variant-numeric:tabular-nums}#ovl .in{padding:0 0 18px}
-@media(max-width:820px){body{height:auto}header{padding:12px 16px 0}h1{font-size:23px}.tabs{gap:2px}.s{flex:1 1 100%;margin:4px 0 10px}.s input{padding:8px 10px;font-size:16px}#day,#ppl,#ov{padding:0 16px 40px}
+@media(max-width:820px){body{height:auto}header{padding:12px 16px 0}h1{font-size:23px}.tabs{gap:2px}.s{flex:1 1 100%;margin:4px 0 10px}.s input{padding:8px 10px;font-size:16px}#day,#ppl,#ov,#fnd{padding:0 16px 40px}
 .cols{grid-template-columns:1fr;gap:0}.row.th{display:none}#chg,#mv{border-top:1px solid var(--rule)}
 #chg .row{grid-template-columns:1fr auto;padding:9px 0}#chg .row>*{grid-column:1/-1}#chg .row>.co{grid-column:1;grid-row:1}#chg .row>.dt{grid-column:2;grid-row:1}#chg .row>.was::before{content:'이전 '}#chg .row:not(.th)>.now{margin-left:0}#chg .row>.now{grid-column:1}#chg .row>.num{grid-column:2;align-self:end}#chg .row>.dt{text-align:right}
 #mv .row{grid-template-columns:1fr auto auto;gap:0 12px;padding:9px 0}#mv .row>.co{grid-column:1/3;grid-row:1}#mv .row>.dt{grid-column:3;grid-row:1;text-align:right}#mv .row>.was{display:none}#mv .row .why{grid-column:1/-1}
+#fo .row{grid-template-columns:1fr auto auto;gap:0 12px;padding:9px 0}#fo .row.th{display:flex;gap:16px}#fo .th span{display:none}#fo .am{display:none}#fo .co{grid-column:1}#fo .pc:not(:empty)::before{content:'1년 조달이 시총의 ';font-weight:400}#fo .cp{grid-column:3;grid-row:1}#fo .cp::before{content:'시총 ';color:var(--mut)}#fo .pc{grid-column:1/-1;grid-row:2;text-align:left;font-size:13px}#fo .pc:empty{display:none}#fo .row .wy{padding-left:0}#fo .wy,#fo .tp{grid-column:1/-1;font-size:13px}#fo .tp{color:var(--mut)}#fo .wy:empty{display:none}
 #map{display:block}#stage{height:64vh}.bar,.leg{left:16px}aside{border-left:0;border-top:1px solid var(--rule);padding:16px}.leg{max-width:calc(100% - 150px);font-size:12px;gap:2px 10px}
 #ovl>details>summary{grid-template-columns:1fr auto}#ovl>details>summary .m:last-child{grid-column:1/-1}}
 #grp{flex:1;overflow:auto;padding:0 24px 40px}.gh{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 0}.gh button{background:var(--bg);border:1px solid var(--mut);padding:4px 11px;font-size:13px;min-height:34px}.gh p{flex:1 1 420px;margin:0 0 0 4px;background:var(--hl);padding:7px 13px;font-size:15px}.gh p b{color:var(--ac)}
@@ -1424,7 +1456,7 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 @media(max-width:1000px){.gg{grid-template-columns:1fr}.gg>div+div{border-left:0;padding-left:0}.gg>div+div h2,.gg h2:first-child{margin-top:24px}.gg svg{max-height:none;min-height:0}#grp{padding:0 16px 40px}.gh p{margin:2px 0 0;flex-basis:100%}}
 @media print{.nav,.bar,.zoom{display:none}}
 </style></head><body>
-<header><div class="mast"><h1>스몰캡 지도</h1><span class="m" id="info"></span></div><div class="nav"><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button></div>
+<header><div class="mast"><h1>스몰캡 지도</h1><span class="m" id="info"></span></div><div class="nav"><div class="tabs"><button id="t0" aria-pressed="true">오늘 변동</button><button id="t1" aria-pressed="false">지분 구조</button><button id="t2" aria-pressed="false">인물</button><button id="t3" aria-pressed="false">겹치는 인물</button><button id="t5" aria-pressed="false" hidden>회사 찾기</button></div>
 <div class="s"><input id="q" type="search" placeholder="회사나 사람 이름" aria-label="회사나 사람 이름" autocomplete="off"><div id="sug"></div></div></div></header>
 <div class="demo" id="demo" hidden>디자인 견본입니다. 회사, 인물, 숫자는 모두 지어낸 것입니다.</div>
 <main id="day"><div><h2>최근 최대주주가 바뀐 회사</h2><div id="chg"></div>
@@ -1436,6 +1468,7 @@ summary{cursor:pointer;padding:4px 0;text-decoration:underline;text-decoration-c
 <div class="leg" id="leg"></div><div class="zoom"><button id="zo" aria-label="축소">−</button><button id="zi" aria-label="확대">＋</button><button id="fit">맞춤</button></div></div><aside id="side"></aside></main>
 <main id="grp" hidden></main>
 <main id="ppl" hidden><div><button class="lnk" id="multi">두 곳 이상에 나온 인물 보기</button><p class="m">이름과 출생연월이 모두 같을 때만 한 사람으로 묶었습니다. 공시에 생년월일이 없으면 ‘동명이인 가능성’으로 따로 두었습니다. 기사에 쓰기 전 원문을 확인하세요.</p><div id="out" aria-live="polite"></div></div></main>
+<main id="fnd" hidden><div><div class="ob"><div class="seg" id="fc"></div><div class="fk"><label><input type="checkbox" id="fl"> 납입일 연기</label><label><input type="checkbox" id="fr"> 3년 연속 적자</label><label><input type="checkbox" id="fb"> 시총의 30% 넘게 조달</label></div></div><p class="m" id="fn"></p><div id="fo"></div></div></main>
 <main id="ov" hidden><div><div class="ob"><div class="seg" id="os"><button data-k="p" aria-pressed="true">확인된 인물</button><button data-k="n" aria-pressed="false">이름만 같은 인물</button><button data-k="c" aria-pressed="false">조합·법인</button><button data-k="b" aria-pressed="false">메자닌/증자 인수자</button><button data-k="m" aria-pressed="false">담보권자·전주</button></div>
 <select id="oy" aria-label="기간"><option value="0">전체 기간</option><option value="10" selected>최근 10년</option><option value="3">최근 3년</option><option value="1">최근 1년</option></select><label id="ofl"><input type="checkbox" id="of" checked> 금융사 관련 기록 빼기</label></div><p class="m" id="on"></p><div id="ovl"></div></div></main>
 <script id="d" type="application/json">__DATA__</script>
@@ -1497,7 +1530,11 @@ function fit(){const st=$('stage'),top=Math.max(64,document.querySelector('.bar'
  view=[mx-r.width/2/s,my-(top+ah/2)/s,r.width/s,r.height/s];setV()}
 function zoom(f,px,py){const r=$('stage').getBoundingClientRect();px??=r.width/2;py??=r.height/2;const nw=view[2]/f;if(nw<r.width/3||nw>r.width*6)return;const ux=view[0]+px/r.width*view[2],uy=view[1]+py/r.height*view[3];view=[ux-(ux-view[0])/f,uy-(uy-view[1])/f,view[2]/f,view[3]/f];setV()}
 const list=(a,up)=>a.map(e=>`<div class="r"><button data-id="${E(up?e.s:e.t)}">${E(G.get(up?e.s:e.t).n)}${up&&e.g?'<span class="tg">최대주주</span>':up&&e.m?'<span class="tg">특관</span>':''}</button><span>${PE(e)}</span><div class="m">${J([e.d,e.w])}${X(e)}${e.rc?`<br>신고 때는 ${P(e.rc)}였고, 그 뒤 늘어난 주식 수로 다시 계산한 값입니다.`:''}${e.all?`<br>전환사채 등까지 합치면 ${P(e.all)}`:''}${e.deal?'<br>최대주주 지분을 사기로 계약만 한 상태입니다.':e.pot?'<br>지금은 주식이 아니라 전환사채 등으로 갖고 있습니다.':''}${e.f5?`<br>5% 보고 합산 ${P(e.f5[0])}, ${E(e.f5[1])}${L(e.f5[2])}`:''}</div></div>`).join('');
-function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>e.c).length;let h=`<h2>${E(n.n)}</h2><div class="m">${J([KIND[n.k],n.m,n.code])}</div>`;const xs=[...rest].sort(big2);
+// ---- 시총: 공공데이터포털 종가. 최근 1년 메자닌/증자 결정 금액을 시총과 견줌 ----
+const CP=D.cap?.v||{},WN=t=>{const a=/(?:([\d,.]+)조)?\s*(?:([\d,.]+)억)?(?:원)?\s*(?:([\d,.]+)만)?/.exec(t||'')||[],f=x=>+(x||'0').replace(/,/g,'');return f(a[1])*1e4+f(a[2])+f(a[3])/1e4},WT=v=>v>=1e4?`${Math.floor(v/1e4)}조${v%1e4>=1?' '+Math.round(v%1e4).toLocaleString():''}${v%1e4>=1?'억':''}원`:`${Math.round(v).toLocaleString()}억원`,CD=D.cap?.d?(([y,m,d])=>`${+m}.${+d}`)(D.cap.d.split('-')):'';
+const Y1=(d=>{d.setFullYear(d.getFullYear()-1);return d.toISOString().slice(0,10)})(new Date(D.date+'T00:00:00Z')),RZ=id=>{const a=(D.cb?.[id]||[]).filter(c=>c.d>=Y1&&WN(c.t)),v=a.reduce((x,c)=>x+WN(c.t),0);return{n:a.length,v,p:CP[id]?v/CP[id]*100:null}};
+function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>e.c).length;let h=`<h2>${E(n.n)}<span class="cd">(${n.k==='listed'?[n.m||'상장사',n.code].filter(Boolean).map(E).join(' '):{corp:'법인',fund:/조합/.test(n.n)?'조합':'펀드',person:'개인'}[n.k]})</span></h2>`;const xs=[...rest].sort(big2);
+ if(CP[cur])h+=`<div class="cap"><b>시총 ${WT(CP[cur])}</b> <span class="m">(${CD})</span></div>`;
  if(co?.late||co?.loss){const L_=co.loss,am=(k,t)=>L_[k]?.map?`<br>${t} ${L_[k].map(E).join(', ')}`:'';
   h+=`<div class="note">${(co.late||[]).map(k=>`<div class="wt"><b>${E(k.y)} 납입일 ${k.n}번 연기${k.off?' 뒤 철회':''}</b><div class="m">처음 ${E(k.a)}, ${k.off?'마지막':k.wait?'지금':'마지막'} ${E(k.b)}${L(k.no)}</div></div>`).join('')}${L_?`<div class="wt"><b>3년 연속 ${L_.op&&L_.net?'영업적자와 순손실':L_.op?'영업적자':'순손실'}</b><div class="m">${L_.y-2}~${L_.y}년 사업보고서, ${L_.own?'별도':'연결'} 기준${am('op','영업손실')}${am('net','순손실')}</div></div>`:''}</div>`}
  const cv=co?.cvt||[],dl=cv.filter(k=>k[3]==='deal'),cx=cv.filter(k=>k[3]!=='deal');
@@ -1522,7 +1559,7 @@ function side(){const n=G.get(cur),co=D.meta[cur],cyc=[...n.i,...n.o].filter(e=>
   if(same.length)h+=`<p><button class="lnk" data-p="${E(n.n)}">이 이름의 기록 모두 보기</button></p>`}
  $('side').innerHTML=h;$('side').scrollTop=0}
 function go(id,back){if(!G.has(id))return;if(cur&&!back&&cur!==id)hist.push(cur);cur=id;open.clear();$('back').disabled=!hist.length;tab(1);draw();side()}
-function tab(k){$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('ov').hidden=k!==3;$('grp').hidden=k!==4;$('t3').setAttribute('aria-pressed',k===3);$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1||k===4);$('t2').setAttribute('aria-pressed',k===2)}
+function tab(k){$('day').hidden=k!==0;$('map').hidden=k!==1;$('ppl').hidden=k!==2;$('ov').hidden=k!==3;$('grp').hidden=k!==4;$('fnd').hidden=k!==5;$('t5').setAttribute('aria-pressed',k===5);$('t3').setAttribute('aria-pressed',k===3);$('t0').setAttribute('aria-pressed',k===0);$('t1').setAttribute('aria-pressed',k===1||k===4);$('t2').setAttribute('aria-pressed',k===2)}
 // ---- 그룹 보기: 서로 지분이 돌고 도는 회사들만 모아 고리와 막대로 ----
 const CN=new Map;D.edges.forEach(e=>{if(e.c)for(const[a,b]of[[e.s,e.t],[e.t,e.s]]){if(!CN.has(a))CN.set(a,new Set);CN.get(a).add(b)}});
 let gs=null,gbox,GR;
@@ -1603,6 +1640,14 @@ function ov(){const yr=+$('oy').value,nf=$('of').checked&&ok!=='m',M=new Map;$('
 function ovin(g){const near=og.filter(x=>x!==g).map(x=>[x,[...x.cs.keys()].filter(c=>g.cs.has(c))]).filter(x=>x[1].length>1).sort((a,b)=>b[1].length-a[1].length||a[0].cs.size-b[0].cs.size).slice(0,8);
  return (ok==='n'&&g.bs.size?`<p class="m">공시에 적힌 출생연월: ${[...g.bs].sort().map(E).join(', ')}${g.nob?', 출생연월이 없는 기록도 있음':''}</p>`:'')+[...g.cs].map(([c,a])=>[c,a.sort((x,y)=>y.y-x.y)]).sort((a,b)=>b[1][0].y-a[1][0].y).map(([c,a])=>{const u=[...new Map(a.map(r=>[r.what+r.why,r])).values()];const f=r=>`<div>${J([r.what,r.why])}<span class="m"> ${E(r.when)}${L(r.no)}</span></div>`;return `<div class="c"><b>${E(c)}</b>${u.slice(0,3).map(f).join('')}${u.length>3?`<details style="border:0"><summary style="display:block;padding:4px 0">${u.length-3}건 더 보기</summary>${u.slice(3).map(f).join('')}</details>`:''}</div>`}).join('')
  +(near.length?`<div class="note"><b>같은 회사들에 함께 나온 ${'pn'.includes(ok)?'인물':'곳'}</b>${near.map(([x,c])=>`<br><button class="lnk" style="padding:2px 0" data-j="${E(x.k)}">${E(x.name)}</button> ${c.length}곳 <span class="m">${c.map(E).join(', ')}</span>`).join('')}</div>`:'')+`<p><button class="lnk" data-p="${E(g.name)}">이 이름의 기록 모두 보기</button></p>`}
+// ---- 회사 찾기: 시총 구간과 조건으로 거르기 ----
+const FB=[['전체',0,1e9],['300억 미만',0,300],['300억~500억',300,500],['500억~1천억',500,1000],['1천억 이상',1000,1e9]],FR=Object.keys(CP).filter(i=>D.meta[i]&&G.has(i)).map(i=>({i,n:G.get(i).n,c:CP[i],z:RZ(i),l:Math.max(0,...(D.meta[i].late||[]).map(k=>k.n)),r:D.meta[i].loss?1:0,t:topOf(i)}));let fb=0,fs_='c';
+function fnd(){const ok=x=>(!$('fl').checked||x.l)&&(!$('fr').checked||x.r)&&(!$('fb').checked||x.z.p>30),A=FR.filter(ok),a=A.filter(x=>x.c>=FB[fb][1]&&x.c<FB[fb][2]).sort((x,y)=>fs_==='c'?x.c-y.c:(y.z.p||0)-(x.z.p||0)||x.c-y.c);
+ $('fc').innerHTML=FB.map((b,i)=>`<button data-b="${i}" aria-pressed="${i===fb}">${b[0]} <span class="m">${A.filter(x=>x.c>=b[1]&&x.c<b[2]).length}</span></button>`).join('');
+ $('fn').textContent=`시총은 ${CD} 종가 기준입니다. 1년 조달은 최근 1년 안에 결정한 메자닌/증자 금액을 더한 것이고 인수자가 적힌 공시만 셌습니다. 실제 납입 여부는 따로 확인하세요.`;
+ $('fo').innerHTML=`<div class="row th"><span>회사</span><button data-s="c" aria-pressed="${fs_==='c'}">시총 작은 순</button><span class="num">1년 조달</span><button data-s="p" aria-pressed="${fs_==='p'}">시총 대비 큰 순</button><span>눈여겨볼 점</span><span>최대주주</span></div>`+(a.map(x=>`<button class="row" data-id="${E(x.i)}"><b class="co">${E(x.n)}</b><span class="num cp">${WT(x.c)}</span><span class="num am">${x.z.n?WT(x.z.v):'<span class="m">없음</span>'}</span><span class="num pc${x.z.p>30?' hi':''}">${x.z.n?Math.round(x.z.p)+'%':''}</span><span class="wy">${[x.l?`납입일 ${x.l}번 연기`:'',x.r?'3년 연속 적자':''].filter(Boolean).join(', ')}</span><span class="tp">${x.t?`${E(G.get(x.t.s).n)} ${side_(x.i)?P(side_(x.i).sum):PE(x.t)}`:''}</span></button>`).join('')||'<p>해당하는 회사가 없습니다.</p>')}
+$('fc').onclick=e=>{const b=e.target.closest('button');if(b){fb=+b.dataset.b;fnd()}};$('fo').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.s){fs_=b.dataset.s;fnd()}else go(b.dataset.id)};$('fl').onchange=$('fr').onchange=$('fb').onchange=fnd;
+$('t5').hidden=!FR.length;$('t5').onclick=()=>{tab(5);fnd()};
 $('ovl').addEventListener('toggle',e=>{const d=e.target,k=d.dataset?.k;if(k&&d.open){const b=d.querySelector('.in');if(!b.innerHTML)b.innerHTML=ovin(omap.get(k))}},true);
 $('ovl').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.p)people(b.dataset.p);else if(b.dataset.j){const t=[...$('ovl').children].find(x=>x.dataset.k===b.dataset.j);if(t){t.open=true;t.scrollIntoView({block:'start'})}else people(omap.get(b.dataset.j).name)}};
 $('os').onclick=e=>{const b=e.target.closest('button');if(!b)return;ok=b.dataset.k;[...$('os').children].forEach(x=>x.setAttribute('aria-pressed',x===b));ov()};$('oy').onchange=$('of').onchange=ov;
