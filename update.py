@@ -960,6 +960,9 @@ for no in sorted(issues):
         if near_ and (not o or fit(o) < 4):
             z_ = max(near_, key=fit)
             if fit(z_) >= 4 and (not o or fit(z_) > fit(o)): o = z_
+        if not o and d["seq"]:              # 정정공시에 최초 제출일이 잘못 적힌 경우: 회차가 같으면 같은 결정
+            o = next((z for z in reversed(prev) if z["d"]["seq"] == d["seq"] and 0 <= (datetime.date.fromisoformat(filed) - datetime.date.fromisoformat(z["filed"])).days <= 400), None)
+            if o: q["date"] = o["date"]
         if o: q["root"] = o["root"]
     prev.append(q); issue[q["root"]] = q
 # 철회 공시에 회차가 없어 어느 결정인지 못 찾은 것: 같은 날 결정한 것 중 그때 납입 전이던 수와 철회 수가 같으면 모두 철회로, 아니면 확인 필요로 표시
