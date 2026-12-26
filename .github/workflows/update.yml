@@ -3,6 +3,7 @@ on:
   workflow_dispatch:            # Run workflow 버튼
   schedule:
     - cron: "7 21 * * 0-4"      # 평일 오전 6시 7분 (한국 시간)
+    - cron: "7 5 * * 1-5"       # 평일 오후 2시 7분 (한국 시간). 전날 종가가 오후 1시 이후에 나옴
     - cron: "7 10 * * 1-5"      # 평일 오후 7시 7분 (한국 시간)
 permissions:
   contents: write

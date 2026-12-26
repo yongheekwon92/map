@@ -1514,7 +1514,7 @@ if caps.get("v"):
 if MANUAL["start"] in meta: data["start"] = MANUAL["start"]
 PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>거버맵스</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/700.css"><style>
-:root{--bg:#fff;--sub:#f2f4f6;--ink:#191f28;--mut:#5f6976;--line:#e5e8eb;--rule:#cfd4da;--up:#e42939;--dn:#2272eb;--un:#a85a00;--dl:#8c1622;--ac:#08285a;--hl:#e3e9f3;--hl0:#eff3f9;--hl2:#e9edf2;--th:#fbfcfd;--zb:#f2f4f6;--tx:#333d4b;color-scheme:light}
+:root{--bg:#fff;--sub:#f2f4f6;--ink:#191f28;--mut:#5f6976;--line:#e5e8eb;--rule:#cfd4da;--up:#e42939;--dn:#2272eb;--un:#a85a00;--dl:#8c1622;--ac:#17386c;--hl:#e3e9f3;--hl0:#eff3f9;--hl2:#e9edf2;--th:#fbfcfd;--zb:#f2f4f6;--tx:#333d4b;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--bg:#17171c;--sub:#25262d;--ink:#f2f3f5;--mut:#a3abb6;--line:#33353d;--rule:#4a4d57;--up:#ff6b76;--dn:#6ea8ff;--un:#f0b35a;--dl:#e98a86;--ac:#a9c4f2;--hl:#24324d;--hl0:#1e2637;--hl2:#2e3038;--th:#1c1d23;--zb:#202127;--tx:#dfe3e8;color-scheme:dark}}
 *{box-sizing:border-box}html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;word-break:keep-all;overflow-wrap:anywhere;display:flex;flex-direction:column}
@@ -1648,7 +1648,7 @@ button.row:hover,div.row:not(.th):hover,#ovl>details>summary:hover{background:va
 <main id="hom"><div id="hb"><div id="hs"></div><div id="tl"></div></div></main>
 <main id="day" hidden><div><div class="q4"><section class="pn kr" id="q-r"></section><section class="pn kn" id="q-n"></section><section class="pn kb" id="q-b"></section>
 <section class="pn" id="mvs"><div class="hd"><h2>지분 변동</h2><div class="seg" id="seg"><button data-n="0" aria-pressed="false">오늘</button><button data-n="7" aria-pressed="true">1주일</button><button data-n="30" aria-pressed="false">한 달</button></div><label><input type="checkbox" id="srt"> 변동 큰 순</label></div><p class="m" id="cnt"></p><div id="mv"></div></section>
-<section class="pn kd wd" id="q-d"></section></div><p class="m foot">전자공시시스템(DART)에 올라온 공시로 만들었고 평일 아침과 저녁에 새로 고칩니다. <span id="exn"></span></p></div></main>
+<section class="pn kd wd" id="q-d"></section></div><p class="m foot">전자공시시스템(DART)에 올라온 공시로 만들었고 평일 아침, 오후, 저녁에 새로 고칩니다. <span id="exn"></span></p></div></main>
 <main id="map" hidden><div id="stage"><svg id="v" role="img" aria-label="지분 구조도"></svg>
 <div class="bar"><button id="back" disabled>이전</button><select id="th" aria-label="표시할 지분율"><option value="-1">모든 지분</option><option value="1">1% 이상</option><option value="5" selected>5% 이상</option><option value="20">20% 이상</option><option value="50">50% 이상</option></select>
 <select id="dp" aria-label="표시할 단계"><option value="1">1단계</option><option value="2" selected>2단계</option><option value="3">3단계</option></select><button id="grpb" class="on" hidden>그룹 보기</button><button id="png" aria-label="그림으로 저장">저장<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.5 7L8 10.5L11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button></div>
@@ -1673,7 +1673,7 @@ $('demo').hidden=!D.demo;$('exn').textContent=D.ver?D.ver+'입니다.':'';$('inf
 const dark=matchMedia('(prefers-color-scheme:dark)');
 // 구조도 칸은 [바탕, 테두리, 글자, 작은 글자]
 const pal=()=>dark.matches?{bg:'#17171c',ink:'#f2f3f5',mut:'#a3abb6',edge:'#7d8591',red:'#ff6b76',big:'#a9c4f2',sh:.5,f:['#2a4c86','#2a4c86','#fff','#d3def2'],top:['#2a4c86','#2a4c86','#fff','#d3def2'],sp:['#24324d','#4a669c','#f2f3f5','#b4c3de'],listed:['#646b75','#646b75','#fff','#e6e8eb'],corp:['#363941','#363941','#f2f3f5','#b5bbc4'],fund:['#3a3447','#3a3447','#f2f3f5','#c0b6d2'],person:['#26384f','#26384f','#f2f3f5','#b0c4dd']}
-:{bg:'#fff',ink:'#191f28',mut:'#5f6976',edge:'#7b838e',red:'#e42939',big:'#08285a',sh:.13,f:['#08285a','#08285a','#fff','#cdd8ea'],top:['#08285a','#08285a','#fff','#cdd8ea'],sp:['#e3e9f3','#8b9dbd','#191f28','#4a5a75'],listed:['#6c737d','#6c737d','#fff','#eceef0'],corp:['#e4e7eb','#e4e7eb','#191f28','#535d6a'],fund:['#e9e4f1','#e9e4f1','#191f28','#5d5470'],person:['#dce8f6','#dce8f6','#191f28','#48607d']};
+:{bg:'#fff',ink:'#191f28',mut:'#5f6976',edge:'#7b838e',red:'#e42939',big:'#17386c',sh:.13,f:['#17386c','#17386c','#fff','#cdd8ea'],top:['#17386c','#17386c','#fff','#cdd8ea'],sp:['#e3e9f3','#8b9dbd','#191f28','#4a5a75'],listed:['#6c737d','#6c737d','#fff','#eceef0'],corp:['#e4e7eb','#e4e7eb','#191f28','#535d6a'],fund:['#e9e4f1','#e9e4f1','#191f28','#5d5470'],person:['#dce8f6','#dce8f6','#191f28','#48607d']};
 // 그림자: 첫 화면 검색창과 같은 값(아래로 2, 번짐 8). 이름은 화면 안의 다른 id와 겹치면 안 됨
 const SHD=(c,k)=>`<filter id="sf${k}" x="-10%" y="-30%" width="120%" height="170%"><feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#000" flood-opacity="${c.sh}"/></filter>`;
 const KIND={listed:'상장사',corp:'그 외 법인',fund:'조합·펀드',person:'개인'},MK=n=>n.k==='listed'&&n.m||KIND[n.k];
