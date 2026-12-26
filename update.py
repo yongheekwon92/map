@@ -1513,15 +1513,14 @@ if caps.get("v"):
     say(f"시총: {caps['d']} 종가, {len(data['cap']['v'])}곳 (못 찾은 곳 {len(targets) - len(helper) - len(data['cap']['v'])}), 1년 메자닌/증자가 시총의 30% 넘는 곳 {sum(amt_[k] > .3 * v for k, v in data['cap']['v'].items())}, 100% 넘는 곳 {sum(amt_[k] > v for k, v in data['cap']['v'].items())}")
 if MANUAL["start"] in meta: data["start"] = MANUAL["start"]
 PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>거버맵스</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/700.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/nanum-myeongjo@5/800.css">
-<style>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/400.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-kr@5/700.css"><style>
 :root{--bg:#fff;--sub:#f4f4f4;--ink:#000;--mut:#5c5c5c;--line:#d6d6d6;--rule:#000;--up:#c8102e;--dn:#0b4ea2;--un:#a85a00;--dl:#b8106e;--ac:#22643f;--hl:#e4f0e6;--hl2:#f3f8f3;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--bg:#1c1c1c;--sub:#292929;--ink:#f2f2f2;--mut:#ababab;--line:#434343;--rule:#f2f2f2;--up:#ff7b7b;--dn:#86b4ff;--un:#f0b35a;--dl:#ff8cc6;--ac:#8fcfa6;--hl:#26402f;--hl2:#242b26;color-scheme:dark}}
 *{box-sizing:border-box}html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;word-break:keep-all;overflow-wrap:anywhere;display:flex;flex-direction:column}
 button,input,select{font:inherit;color:inherit;border-radius:0}button{cursor:pointer}
 :focus-visible{outline:2px solid var(--dn);outline-offset:2px}
-h1,h2,.big b{font-family:'Nanum Myeongjo','Batang','AppleMyungjo',serif;font-weight:800}
+h1,h2,.big b{font-family:'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;font-weight:700;letter-spacing:-.035em}
 header{padding:14px 24px 0;border-bottom:1px solid var(--rule)}
 .mast{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:2px 20px;padding-bottom:10px;border-bottom:3px solid var(--rule)}
 h1{font-size:27px;line-height:1.2;letter-spacing:-.02em;margin:0}
