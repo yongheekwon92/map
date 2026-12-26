@@ -330,7 +330,7 @@ OLD = re.compile(r"\s*[(\[]\s*(?:구\s*[ .,:)(㈜주]|舊|前|상호\s*변경\s*
 def corp_name(s):                       # (비상장), (*1), 주1), (구 ○○) 같은 꼬리표 제거
     s = clean(str(s or "").replace("&cr;", " "))
     s = OLD.sub("", s)
-    s = re.sub(r"\s*사업자\s*등록\s*번호.*$|\s+보통주$|\s*외\s*\d+\s*(?:인|명|개사|사|곳)?$", "", s)
+    s = re.sub(r"\s*사업자\s*등록\s*번호.*$|\s+보통주$|\s*\(자기주식\)$|\s*[외外]\s*\d+\s*(?:인|명|개사|사|곳)?$", "", s)
     s = re.sub(r"^(.{2,}?)\s*\(\s*\1\s*\)$", r"\1", s)              # '홍길동 (홍길동)'
     s = re.sub(r"(?<=[0-9A-Za-z가-힣)])\s+\(?구\s*[).:]\s*\S.*$", "", s)     # '새 이름 구) 옛 이름'
     s = re.sub(r"[(\[](?:비?상장|코스닥|코스피|\*|주\s*\d|구[ .,:)]|舊|前|전[ .,:])[^)\]]*[)\]]|주\d+\)|(?<![가-힣*])\*+\d*|(?<=[가-힣]{3})\*+\d*(?![가-힣])", "", s)
@@ -1067,7 +1067,9 @@ def node(raw, company="", relate="", b=""):
         b = b or (next(iter(have)) if len(have) == 1 else "")
         i = f"p:{n}:{b}" if b else f"p:{n}@{company}"
         nodes.setdefault(i, dict(id=i, n=n, k="person")); return i
-    n = corp_name(raw); k = key_of(norm(n)); n = listed_name.get(k) or kor.get(k, n)
+    n = corp_name(raw)
+    if (g_ := re.match(r"(.{3,}?)\s*구\s+\S{2,}", n)) and norm(g_[1]) in listed_by: n = g_[1]      # '새 이름구 옛 이름'
+    k = key_of(norm(n)); n = listed_name.get(k) or kor.get(k, n)
     if not k: return None
     kind = "listed" if k in listed_by else "fund" if re.search(r"조합|펀드|사모|신탁|제\s*\d+\s*호", n) else "corp"
     nodes.setdefault(k, dict(id=k, n=n, k=kind, code=listed_by.get(k, ""))); return k
@@ -1292,7 +1294,8 @@ for e in hand:                          # 같은 주주가 다른 표기로 두 
     a = nodes[e["s"]]["n"]
     for (s, t), o in list(edges.items()):
         if t == e["t"] and s != e["s"] and s in nodes and s not in meta:
-            b = nodes[s]["n"]; near = norm(a) == norm(b) or (len(os.path.commonprefix([norm(a), norm(b)])) >= 5 and abs((o["p"] or 0) - (e["p"] or 0)) < .06)
+            b = nodes[s]["n"]; near = norm(a) == norm(b) or (len(os.path.commonprefix([norm(a), norm(b)])) >= 5 and abs((o["p"] or 0) - (e["p"] or 0)) < .06) \
+                or (e["p"] and o["p"] and abs(o["p"] - e["p"]) < .006 and "corp" == nodes[s]["k"] == nodes[e["s"]]["k"] and bool(re.search(r"[가-힣]", a)) != bool(re.search(r"[가-힣]", b)))     # 한글 이름과 영문 이름, 비율까지 같은 경우
             if near and e["s"].startswith("p:") and not e["s"].endswith("@보완"):
                 if "@" in s: swap(s, e["s"])   # 출생연월이 확인된 쪽으로
             elif near and e["s"].startswith("p:"):
@@ -1415,6 +1418,9 @@ def formal():
 formal()
 for n in nodes.values():                # 수집하지 않은 상장사도 코스피·코스닥을 적음
     if n["k"] == "listed" and not n.get("m"): n["m"] = (caps.get("m") or {}).get(n.get("code"), "")
+gone_ = [n for i, n in nodes.items() if n["k"] == "listed" and not n["m"] and i not in meta] if caps.get("m") else []
+for n in gone_: n["k"], n["code"] = "corp", ""      # 종목코드는 남아 있지만 지금 거래소 명단에 없는 회사(상장폐지, 합병 등)는 상장사로 적지 않음
+say("상장폐지 등으로 상장사 표시를 뺀 곳", len(gone_))
 say("시장 이름을 못 찾은 상장사", sum(n["k"] == "listed" and not n.get("m") for n in nodes.values()), "곳 / 상장사", sum(n["k"] == "listed" for n in nodes.values()), "곳")
 if caps.get("v"):
     data["cap"] = dict(d=caps["d"], v={n["id"]: round(caps["v"][n["code"]] / 1e8) for n in nodes.values() if n["id"] in meta and n.get("code") not in {targets[c][1] for c in helper} and caps["v"].get(n.get("code"))})
