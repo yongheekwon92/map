@@ -27,7 +27,7 @@ def market():
                 if items: print("CAP", v, d, f"전체 {total}줄, 받은 {len(items)}줄, 항목 {sorted(items[0])}"); return {i["srtnCd"][-6:]: i for i in items}
             if not items and total == 1: break
     return {}
-cap = market()
+cap = {} if os.environ.get("ONLY") == "chk" else market()
 if cap:
     import json as _j
     L_ = _j.loads(os.environ["MY_LIST"]); ours = {c for _, c in L_["companies"] + L_["more"]}

@@ -603,14 +603,16 @@ stored = retry(lambda: os.listdir(SAVED), lambda v: v and any(x.startswith("본�
 index = load(f"{SAVED}/파일목록.json.gz") or []      # 목록이 안 읽혀도 이름으로 바로 열 수 있게 따로 적어 둠
 index = sorted({x for x in stored if x.startswith("본문_") and x.endswith(".json.gz")} | set(index))
 # 해석 결과 저장: 본문 해석 코드(3번 부분)가 그대로면 지난번 결과를 쓰고, 바뀌었으면 여러 묶음으로 나눠 동시에 다시 해석
-import hashlib, multiprocessing, pickle
+import gc, hashlib, multiprocessing, pickle
 code_ = open("update.py", encoding="utf-8").read() if os.path.exists("update.py") else ""
 READ_VER = hashlib.sha1(code_[code_.find("#@title 3."):code_.find("# ---- 본문 한 건을 읽어")].encode()).hexdigest() if "#@title 3." in code_ else ""
 NOTE = f"{SAVED}/해석"; os.makedirs(NOTE, exist_ok=True)
-def note(name):                         # 저장된 해석 결과. 쓸 수 없으면 None
+def note(name, body=True):              # 저장된 해석 결과. 쓸 수 없으면 None. 앞부분(판 번호)만 읽으면 금방 끝남
     try:
-        with gzip.open(f"{NOTE}/{name}.pkl", "rb") as f: v = pickle.load(f)
-        return v if READ_VER and v["ver"] == READ_VER and not (v["skip"] & set(need)) else None
+        with gzip.open(f"{NOTE}/{name}.pkl", "rb") as f:
+            v = pickle.load(f)
+            if not READ_VER or v.get("ver") != READ_VER or any(k_ in need for k_ in v["skip"]): return None
+            return pickle.load(f) if body else v
     except Exception: return None
 def read_file(name):                    # 본문 파일 하나를 해석해 결과를 저장하고 돌려줌
     global parsed, odd, issues, odd2, moves, nofile, have_doc
@@ -620,11 +622,12 @@ def read_file(name):                    # 본문 파일 하나를 해석해 결�
     parsed, odd, issues, odd2, moves, nofile, have_doc = {}, [], {}, [], {}, [], set()
     for k_, v in part.items():
         if k_ in need: digest(k_, v)
-    out = dict(ver=READ_VER, skip={k_ for k_ in part if k_ not in need}, parsed=parsed, odd=odd, issues=issues, odd2=odd2, moves=moves, nofile=nofile, have=[k_ for k_ in part if k_ in need])
+    head_ = dict(ver=READ_VER, skip=[k_ for k_ in part if k_ not in need]); out = dict(parsed=parsed, odd=odd, issues=issues, odd2=odd2, moves=moves, nofile=nofile, have=[k_ for k_ in part if k_ in need])
     parsed, odd, issues, odd2, moves, nofile, have_doc = keep
-    with gzip.open(f"{NOTE}/{name}.tmp{os.getpid()}", "wb", compresslevel=3) as f: pickle.dump(out, f)
+    with gzip.open(f"{NOTE}/{name}.tmp{os.getpid()}", "wb", compresslevel=3) as f: pickle.dump(head_, f); pickle.dump(out, f)
     os.replace(f"{NOTE}/{name}.tmp{os.getpid()}", f"{NOTE}/{name}.pkl"); return out
-again = [n for n in index if note(n) is None]; cores = min(4, os.cpu_count() or 1)
+t_ = time.time(); gc.disable()          # 기록이 많아 메모리 정리 작업이 오히려 시간을 씀
+again = [n for n in index if note(n, False) is None]; cores = min(4, os.cpu_count() or 1)
 if len(again) > 3 and cores > 1:
     def some(names):
         for n in names:
@@ -645,7 +648,7 @@ for k, name in enumerate(index, 1):
                 if no in part[b]: a.append(no)
         have_doc |= set(part["have"])
     if k % 10 == 0: print(f"\r  저장된 파일 여는 중 {k}/{len(index)}", end="")
-say(f"본문 파일 {len(index)}개 가운데 새로 해석한 것 {len(again)}개, 걸린 시간 {time.time() - START:.0f}초")
+say(f"본문 파일 {len(index)}개 가운데 새로 해석한 것 {len(again)}개, 읽는 데 {time.time() - t_:.0f}초, 처음부터 {time.time() - START:.0f}초"); gc.enable()
 print(f"\n저장된 본문 파일 {len(index)}개" + (f", 이 가운데 {len(unread)}개는 읽지 못함" if unread else ""))
 if len(unread) > 5:
     raise RuntimeError("드라이브에 저장된 파일을 읽지 못했습니다. 처음부터 다시 받지 않도록 멈췄습니다. 런타임 → 런타임 연결 해제 및 삭제 후 다시 모두 실행을 누르세요.")
